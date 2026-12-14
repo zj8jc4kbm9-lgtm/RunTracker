@@ -247,24 +247,33 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
             guard point.horizontalAccuracy >= 0,
                   point.horizontalAccuracy <= 50 else { continue }
 
+            let elapsedAtFix: TimeInterval
+            if let segmentStart = activeSegmentStartedAt {
+                elapsedAtFix = accumulatedSeconds + max(0, point.timestamp.timeIntervalSince(segmentStart))
+            } else {
+                elapsedAtFix = elapsedSeconds
+            }
+
+            var segmentDistance = 0.0
             if let previous = points.last {
                 guard point.timestamp > previous.timestamp else { continue }
                 let previousLocation = CLLocation(latitude: previous.latitude,
                                                    longitude: previous.longitude)
                 let currentLocation = CLLocation(latitude: point.latitude,
                                                   longitude: point.longitude)
-                let segmentDistance = currentLocation.distance(from: previousLocation)
+                let measuredDistance = currentLocation.distance(from: previousLocation)
 
-                // Ignore a single implausible GPS jump, then use the next fix as a new baseline.
-                guard segmentDistance < 100 else {
-                    points.append(point)
-                    didAddPoint = true
-                    continue
+                // Skip an implausible GPS jump; the next fix becomes the new distance baseline.
+                if measuredDistance < 100 {
+                    segmentDistance = measuredDistance
+                    distanceMeters += measuredDistance
                 }
-                distanceMeters += segmentDistance
             }
 
-            points.append(point)
+            points.append(point.withTrackingMetrics(
+                elapsedSeconds: elapsedAtFix,
+                distanceFromPreviousMeters: segmentDistance
+            ))
             didAddPoint = true
         }
 
