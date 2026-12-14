@@ -20,9 +20,10 @@ enum GPXExporter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        let dateName = run.startedAt.formatted(
-            .dateTime.year().month(.twoDigits).day(.twoDigits).hour(.twoDigits).minute(.twoDigits)
-        )
+        let displayFormatter = DateFormatter()
+        displayFormatter.locale = Locale(identifier: "ru_RU")
+        displayFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let dateName = displayFormatter.string(from: run.startedAt)
         let runName = "Пробежка — \(dateName)"
         let safeName = xmlEscaped(runName)
 
