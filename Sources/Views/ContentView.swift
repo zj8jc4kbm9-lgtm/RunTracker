@@ -84,7 +84,7 @@ struct ContentView: View {
                                 .stroke(.cyan, lineWidth: 5)
                         }
 
-                        ForEach(RouteGeometry.kilometerMarkers(for: tracker.routeCoordinates)) { marker in
+                        ForEach(RouteGeometry.kilometerMarkers(for: tracker.points)) { marker in
                             Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
                                 KilometerMapBadge(kilometer: marker.kilometer)
                             }
