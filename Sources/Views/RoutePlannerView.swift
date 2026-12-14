@@ -204,7 +204,7 @@ struct RoutePlannerView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text("\(RouteGeometry.kilometerMarkers(for: routeCoordinates).count) км")
-                            .font(.title3.semibold().monospacedDigit())
+                            .font(.title3.weight(.semibold).monospacedDigit())
                     }
                 }
             }
