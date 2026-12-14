@@ -57,7 +57,10 @@ struct ContentView: View {
                 }
             }
         )) {
-            Button("Понятно", role: .cancel) { tracker.errorMessage = nil }
+            Button("Понятно", role: .cancel) {
+                tracker.errorMessage = nil
+                locationService.errorMessage = nil
+            }
         } message: {
             Text(tracker.errorMessage ?? locationService.errorMessage ?? "")
         }
