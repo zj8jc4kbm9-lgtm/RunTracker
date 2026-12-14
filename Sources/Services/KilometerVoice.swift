@@ -26,7 +26,7 @@ final class KilometerVoice: NSObject, AVSpeechSynthesizerDelegate {
     func announce(kilometer: Int, elapsed: Double) {
         guard UserDefaults.standard.object(forKey: "kilometerVoiceEnabled") as? Bool ?? true else { return }
         guard kilometer > 0 else { return }
-        let utterance = AVSpeechUtterance(string: "Дистанция: \(kilometer) километров. Общее время: \(duration(elapsed)). Темп: \(duration(elapsed / Double(kilometer))).")
+        let utterance = AVSpeechUtterance(string: "Дистанция: \(kilometer) километров. Время: \(duration(elapsed)). Темп: \(duration(elapsed / Double(kilometer))).")
         let russian = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") }
         utterance.voice = russian.first { $0.gender == .male && $0.quality == .premium }
             ?? russian.first { $0.gender == .male && $0.quality == .enhanced }
