@@ -8,6 +8,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var isTracking = false
     @Published private(set) var isPaused = false
+    @Published private(set) var isRecoveredSession = false
     @Published var errorMessage: String?
 
     private let locationManager = CLLocationManager()
@@ -15,6 +16,13 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private var accumulatedSeconds: TimeInterval = 0
     private var activeSegmentStartedAt: Date?
     private var workoutStartedAt: Date?
+    private var lastCheckpointAt = Date.distantPast
+
+    private var checkpointURL: URL {
+        FileManager.default
+            .urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("active-run.json")
+    }
 
     var routeCoordinates: [CLLocationCoordinate2D] {
         points.map(\.coordinate)
@@ -27,6 +35,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = 3
         locationManager.pausesLocationUpdatesAutomatically = false
+        restoreCheckpointIfAvailable()
     }
 
     func start() {
@@ -55,13 +64,23 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activeSegmentStartedAt = nil
         isPaused = true
         locationManager.stopUpdatingLocation()
+        saveCheckpoint()
     }
 
     func resume() {
         guard isTracking, isPaused else { return }
+        guard locationManager.authorizationStatus == .authorizedAlways ||
+              locationManager.authorizationStatus == .authorizedWhenInUse else {
+            errorMessage = "Нет доступа к геопозиции. Проверь разрешения в настройках iPhone."
+            return
+        }
+
         isPaused = false
+        isRecoveredSession = false
         activeSegmentStartedAt = Date()
+        locationManager.allowsBackgroundLocationUpdates = true
         locationManager.startUpdatingLocation()
+        saveCheckpoint()
     }
 
     func finish() -> RunRecord? {
@@ -80,8 +99,10 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
         isTracking = false
         isPaused = false
+        isRecoveredSession = false
         activeSegmentStartedAt = nil
         pendingStart = false
+        removeCheckpoint()
         return record
     }
 
@@ -90,6 +111,11 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             elapsedSeconds = accumulatedSeconds + Date().timeIntervalSince(segmentStart)
         } else {
             elapsedSeconds = accumulatedSeconds
+        }
+
+        // Periodic checkpoint protects the timer even if GPS updates are sparse.
+        if isTracking, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
+            saveCheckpoint()
         }
     }
 
@@ -127,14 +153,56 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activeSegmentStartedAt = Date()
         isTracking = true
         isPaused = false
+        isRecoveredSession = false
 
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.showsBackgroundLocationIndicator = true
         locationManager.startUpdatingLocation()
+        saveCheckpoint()
+    }
+
+    private func restoreCheckpointIfAvailable() {
+        guard let data = try? Data(contentsOf: checkpointURL),
+              let snapshot = try? JSONDecoder().decode(ActiveRunSnapshot.self, from: data) else {
+            return
+        }
+
+        workoutStartedAt = snapshot.startedAt
+        elapsedSeconds = snapshot.elapsedSeconds
+        accumulatedSeconds = snapshot.elapsedSeconds
+        distanceMeters = snapshot.distanceMeters
+        points = snapshot.points
+        activeSegmentStartedAt = nil
+        isTracking = true
+        isPaused = true
+        isRecoveredSession = true
+    }
+
+    private func saveCheckpoint() {
+        guard isTracking, let startedAt = workoutStartedAt else { return }
+        let snapshot = ActiveRunSnapshot(
+            startedAt: startedAt,
+            elapsedSeconds: elapsedSeconds,
+            distanceMeters: distanceMeters,
+            points: points
+        )
+
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            try data.write(to: checkpointURL, options: [.atomic])
+            lastCheckpointAt = Date()
+        } catch {
+            errorMessage = "Не удалось сохранить текущую тренировку: \(error.localizedDescription)"
+        }
+    }
+
+    private func removeCheckpoint() {
+        try? FileManager.default.removeItem(at: checkpointURL)
+        lastCheckpointAt = .distantPast
     }
 }
 
-extension LocationTrackingManager: CLLocationManagerDelegate {
+extension LocationTrackingManager: @preconcurrency CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard pendingStart else { return }
 
@@ -151,6 +219,7 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard isTracking, !isPaused else { return }
+        var didAddPoint = false
 
         for location in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
             guard location.horizontalAccuracy >= 0,
@@ -162,16 +231,28 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                                                    longitude: previous.longitude)
                 let segmentDistance = location.distance(from: previousLocation)
 
-                // Отсекаем явные GPS-скачки, сохраняя обычные колебания сигнала.
-                guard segmentDistance < 100 else { continue }
+                // Reject a single implausible jump, but let later fixes establish a new baseline.
+                guard segmentDistance < 100 else {
+                    points.append(RoutePoint(location: location))
+                    didAddPoint = true
+                    continue
+                }
                 distanceMeters += segmentDistance
             }
 
             points.append(RoutePoint(location: location))
+            didAddPoint = true
+        }
+
+        if didAddPoint {
+            saveCheckpoint()
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if let locationError = error as? CLError, locationError.code == .locationUnknown {
+            return
+        }
         errorMessage = "Ошибка GPS: \(error.localizedDescription)"
     }
 }
