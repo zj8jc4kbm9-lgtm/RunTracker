@@ -11,14 +11,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     @Published private(set) var isRecoveredSession = false
     @Published var errorMessage: String?
 
-    private let liveActivity = RunLiveActivity()
     private let voice = KilometerVoice()
     private var announcedKilometer = 0
 
-    private func updateLiveActivity(force: Bool = false) {
-        guard isTracking, let startedAt = workoutStartedAt else { return }
-        liveActivity.update(startedAt: startedAt, distance: distanceMeters, elapsed: elapsedSeconds, running: !isPaused, force: force)
-    }
 
     private let locationManager = CLLocationManager()
     private var pendingStart = false
@@ -73,7 +68,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activeSegmentStartedAt = nil
         isPaused = true
         voice.stop()
-        updateLiveActivity(force: true)
+
         locationManager.stopUpdatingLocation()
         saveCheckpoint()
     }
@@ -89,7 +84,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         isPaused = false
         isRecoveredSession = false
         activeSegmentStartedAt = Date()
-        updateLiveActivity(force: true)
+
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.startUpdatingLocation()
         saveCheckpoint()
@@ -110,7 +105,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         )
 
         voice.stop()
-        liveActivity.end(distance: distanceMeters, elapsed: elapsedSeconds)
+
         isTracking = false
         isPaused = false
         isRecoveredSession = false
@@ -127,7 +122,6 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             elapsedSeconds = accumulatedSeconds
         }
 
-        updateLiveActivity()
 
         // Periodic checkpoint protects the timer even if GPS updates are sparse.
         if isTracking, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
@@ -148,7 +142,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
                                        longitude: recent[index - 1].longitude)
             let current = CLLocation(latitude: recent[index].latitude,
                                       longitude: recent[index].longitude)
-            recentDistance += current.distance(from: previous)
+            recentDistance += recent[index].distanceFromPreviousMeters ?? 0
         }
 
         let seconds = last.timestamp.timeIntervalSince(first.timestamp)
@@ -173,7 +167,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         isRecoveredSession = false
 
         locationManager.allowsBackgroundLocationUpdates = true
-        updateLiveActivity(force: true)
+
         locationManager.showsBackgroundLocationIndicator = true
         locationManager.startUpdatingLocation()
         saveCheckpoint()
@@ -264,7 +258,8 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
 
         for point in newPoints.sorted(by: { $0.timestamp < $1.timestamp }) {
             guard point.horizontalAccuracy >= 0,
-                  point.horizontalAccuracy <= 50 else { continue }
+                  point.horizontalAccuracy <= 25,
+                  point.timestamp >= (activeSegmentStartedAt ?? .distantPast) else { continue }
 
             let elapsedAtFix: TimeInterval
             if let segmentStart = activeSegmentStartedAt {
@@ -283,7 +278,8 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                 let measuredDistance = currentLocation.distance(from: previousLocation)
 
                 // Skip an implausible GPS jump; the next fix becomes the new distance baseline.
-                if measuredDistance < 100 && previous.timestamp >= (activeSegmentStartedAt ?? .distantPast) {
+                let dt = point.timestamp.timeIntervalSince(previous.timestamp)
+                if previous.timestamp >= (activeSegmentStartedAt ?? .distantPast) && measuredDistance > max(2, min(5, point.horizontalAccuracy * 0.25)) && measuredDistance / dt <= 9 {
                     segmentDistance = measuredDistance
                     distanceMeters += measuredDistance
                 }
