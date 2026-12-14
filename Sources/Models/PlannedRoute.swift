@@ -27,4 +27,8 @@ struct PlannedRoute: Codable, Identifiable {
     var distanceKilometers: Double {
         distanceMeters / 1_000
     }
+
+    var kilometerMarkers: [KilometerMarker] {
+        RouteGeometry.kilometerMarkers(for: coordinates.map(\\.coordinate))
+    }
 }
