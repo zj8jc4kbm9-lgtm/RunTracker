@@ -202,11 +202,33 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     }
 }
 
-extension LocationTrackingManager: @preconcurrency CLLocationManagerDelegate {
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        guard pendingStart else { return }
+extension LocationTrackingManager: CLLocationManagerDelegate {
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor [weak self] in
+            self?.handleAuthorizationChange(status)
+        }
+    }
 
-        switch manager.authorizationStatus {
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let newPoints = locations.map { RoutePoint(location: $0) }
+        Task { @MainActor [weak self] in
+            self?.processLocationPoints(newPoints)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let message = error.localizedDescription
+        let isTemporaryUnknown = (error as? CLError)?.code == .locationUnknown
+        Task { @MainActor [weak self] in
+            guard !isTemporaryUnknown else { return }
+            self?.errorMessage = "Ошибка GPS: \(message)"
+        }
+    }
+
+    private func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
+        guard pendingStart else { return }
+        switch status {
         case .authorizedAlways, .authorizedWhenInUse:
             beginTracking()
         case .denied, .restricted:
@@ -217,42 +239,37 @@ extension LocationTrackingManager: @preconcurrency CLLocationManagerDelegate {
         }
     }
 
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+    private func processLocationPoints(_ newPoints: [RoutePoint]) {
         guard isTracking, !isPaused else { return }
         var didAddPoint = false
 
-        for location in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard location.horizontalAccuracy >= 0,
-                  location.horizontalAccuracy <= 50 else { continue }
+        for point in newPoints.sorted(by: { $0.timestamp < $1.timestamp }) {
+            guard point.horizontalAccuracy >= 0,
+                  point.horizontalAccuracy <= 50 else { continue }
 
             if let previous = points.last {
-                guard location.timestamp > previous.timestamp else { continue }
+                guard point.timestamp > previous.timestamp else { continue }
                 let previousLocation = CLLocation(latitude: previous.latitude,
                                                    longitude: previous.longitude)
-                let segmentDistance = location.distance(from: previousLocation)
+                let currentLocation = CLLocation(latitude: point.latitude,
+                                                  longitude: point.longitude)
+                let segmentDistance = currentLocation.distance(from: previousLocation)
 
-                // Reject a single implausible jump, but let later fixes establish a new baseline.
+                // Ignore a single implausible GPS jump, then use the next fix as a new baseline.
                 guard segmentDistance < 100 else {
-                    points.append(RoutePoint(location: location))
+                    points.append(point)
                     didAddPoint = true
                     continue
                 }
                 distanceMeters += segmentDistance
             }
 
-            points.append(RoutePoint(location: location))
+            points.append(point)
             didAddPoint = true
         }
 
         if didAddPoint {
             saveCheckpoint()
         }
-    }
-
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if let locationError = error as? CLError, locationError.code == .locationUnknown {
-            return
-        }
-        errorMessage = "Ошибка GPS: \(error.localizedDescription)"
     }
 }
