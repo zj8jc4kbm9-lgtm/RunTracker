@@ -39,3 +39,12 @@ struct RunRecord: Codable, Identifiable {
         distanceMeters / 1_000
     }
 }
+
+/// A checkpoint is written locally while a run is in progress.
+/// If iOS terminates the app, the user can recover the recorded part.
+struct ActiveRunSnapshot: Codable {
+    let startedAt: Date
+    let elapsedSeconds: TimeInterval
+    let distanceMeters: Double
+    let points: [RoutePoint]
+}
