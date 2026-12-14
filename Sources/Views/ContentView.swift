@@ -21,6 +21,12 @@ struct ContentView: View {
                     Label("История", systemImage: "clock")
                 }
                 .tag(1)
+
+            statisticsScreen
+                .tabItem {
+                    Label("Статистика", systemImage: "chart.bar")
+                }
+                .tag(2)
         }
         .tint(.blue)
         .onReceive(clock) { _ in
@@ -172,6 +178,81 @@ struct ContentView: View {
             }
             .navigationTitle("История")
         }
+    }
+
+    private var statisticsScreen: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    HStack(spacing: 0) {
+                        metric(
+                            title: "Всего пробежек",
+                            value: "\(store.runs.count)",
+                            unit: ""
+                        )
+                        metric(
+                            title: "Общий километраж",
+                            value: String(format: "%.1f", store.runs.reduce(0) { $0 + $1.distanceKilometers }),
+                            unit: "км"
+                        )
+                    }
+
+                    HStack(spacing: 0) {
+                        metric(
+                            title: "Самая длинная",
+                            value: String(format: "%.2f", store.runs.map(\.distanceKilometers).max() ?? 0),
+                            unit: "км"
+                        )
+                        metric(
+                            title: "Общее время",
+                            value: Self.timeString(store.runs.reduce(0) { $0 + $1.duration }),
+                            unit: ""
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Личные рекорды")
+                            .font(.headline)
+
+                        ForEach(bestDistances, id: \.title) { item in
+                            let best = store.runs
+                                .compactMap { $0.fastestTime(forDistanceMeters: item.meters) }
+                                .min()
+
+                            HStack {
+                                Text(item.title)
+                                Spacer()
+                                Text(best.map(Self.timeString) ?? "—")
+                                    .fontWeight(.semibold)
+                                    .monospacedDigit()
+                            }
+                            .font(.subheadline)
+                            Divider()
+                        }
+
+                        Text("Рекорды рассчитываются по GPS-точкам и появятся после записи соответствующих дистанций.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .padding()
+            }
+            .navigationTitle("Статистика")
+        }
+    }
+
+    private var bestDistances: [(title: String, meters: Double)] {
+        [
+            ("1 км", 1_000),
+            ("5 км", 5_000),
+            ("10 км", 10_000),
+            ("Полумарафон", 21_097.5),
+            ("Марафон", 42_195),
+            ("60 км", 60_000)
+        ]
     }
 
     private func metric(title: String, value: String, unit: String) -> some View {
