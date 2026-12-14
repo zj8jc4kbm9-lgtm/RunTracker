@@ -239,6 +239,26 @@ private struct RunDetailView: View {
                     detailMetric("Точек GPS", "\(run.points.count)")
                 }
 
+                if !run.kilometerSplits.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Отрезки по километрам")
+                            .font(.headline)
+                        ForEach(run.kilometerSplits) { split in
+                            HStack {
+                                Text("\(split.kilometer) км")
+                                Spacer()
+                                Text("\(ContentView.paceString(split.seconds)) мин/км")
+                                    .monospacedDigit()
+                            }
+                            .font(.subheadline)
+                            Divider()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                }
+
                 Text(run.startedAt.formatted(date: .long, time: .shortened))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
