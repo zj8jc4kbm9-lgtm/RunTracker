@@ -58,6 +58,16 @@ struct ContentView: View {
                         }
                     }
 
+                    if tracker.isRecoveredSession {
+                        Label(
+                            "Найдена незавершённая тренировка. Запись восстановлена и поставлена на паузу.",
+                            systemImage: "arrow.uturn.backward.circle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
                     HStack(spacing: 0) {
                         metric(title: "Расстояние", value: String(format: "%.2f", tracker.distanceMeters / 1_000), unit: "км")
                         metric(title: "Время", value: Self.timeString(tracker.elapsedSeconds), unit: "")
