@@ -11,6 +11,9 @@ struct RoutePlannerView: View {
     @State private var sections: [[CLLocationCoordinate2D]] = []
     @State private var drawing: [CLLocationCoordinate2D] = []
     @State private var drawMode = false
+    @State private var manualMode = false
+    @State private var pendingManual: [CLLocationCoordinate2D] = []
+    @State private var detourWarning = false
     @State private var busy = false
     @State private var name = ""
     @State private var naming = false
@@ -33,6 +36,10 @@ struct RoutePlannerView: View {
         .alert("Маршрут", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: { Text(message ?? "") }
+        .confirmationDialog("Слишком длинный объезд", isPresented: $detourWarning, titleVisibility: .visible) {
+            Button("Добавить вручную") { sections.append(pendingManual); pendingManual = [] }
+            Button("Отмена", role: .cancel) { pendingManual = [] }
+        } message: { Text("Автоматический путь сильно отклоняется от выбранных точек. Можно добавить прямой или нарисованный участок без привязки к дорогам.") }
         .alert("Название маршрута", isPresented: $naming) {
             TextField("Название", text: $name)
             Button("Сохранить") {
@@ -91,7 +98,7 @@ struct RoutePlannerView: View {
                                 if line.count < 2 { drawing = []; if let point = line.first { appendPoint(point) }; return }
                                 var anchors = RouteGeometry.simplify(line, toleranceMeters: 8)
                                 if anchors.count > 15 { anchors = RouteGeometry.cappedWaypoints(anchors, maximumCount: 15) }
-                                beginAppend(anchors)
+                                beginAppend(manualMode ? line : anchors)
                             })
                 }
                 VStack {
@@ -142,6 +149,10 @@ struct RoutePlannerView: View {
             }
             Text(busy ? "Привязка к дорогам…" : drawMode ? "Проведи пальцем по пути" : "Добавь точку или нарисуй следующий участок")
                 .font(.caption).foregroundStyle(.secondary)
+            Picker("Построение", selection: $manualMode) {
+                Text("По дорогам").tag(false)
+                Text("Вручную").tag(true)
+            }.pickerStyle(.segmented).disabled(busy)
             HStack {
                 Button { drawMode.toggle(); drawing = [] } label: {
                     Label(drawMode ? "Перемещать" : "Рисовать", systemImage: drawMode ? "hand.draw" : "pencil")
@@ -182,6 +193,7 @@ struct RoutePlannerView: View {
             anchors.insert(end, at: 0)
         }
         guard anchors.count > 1 else { drawing = []; return }
+        if manualMode { sections.append(anchors); drawing = []; return }
         busy = true
         Task { await appendRoute(anchors) }
     }
@@ -201,6 +213,12 @@ struct RoutePlannerView: View {
                 let response = try await MKDirections(request: request).calculate()
                 guard let route = response.routes.min(by: { $0.distance < $1.distance }) else {
                     throw NSError(domain: "Route", code: 1)
+                }
+                let direct = RouteGeometry.distance(of: [source, target])
+                if route.distance > max(direct * 2.5, direct + 100) {
+                    pendingManual = anchors
+                    detourWarning = true
+                    return
                 }
                 var segment = Array(repeating: CLLocationCoordinate2D(), count: route.polyline.pointCount)
                 route.polyline.getCoordinates(&segment, range: NSRange(location: 0, length: segment.count))
