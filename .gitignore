@@ -1,15 +1,5 @@
-# Xcode
 DerivedData/
 build/
 *.xcuserstate
 xcuserdata/
-*.xccheckout
-*.moved-aside
-*.hmap
-
-# Swift Package Manager
-.build/
-.swiftpm/
-
-# Generated Xcode project
 RunTracker.xcodeproj/
