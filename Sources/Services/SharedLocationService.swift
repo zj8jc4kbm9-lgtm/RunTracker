@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import Combine
 
 @MainActor
 final class SharedLocationService: NSObject, ObservableObject {
@@ -12,8 +13,9 @@ final class SharedLocationService: NSObject, ObservableObject {
     private var hasStarted = false
 
     override init() {
-        authorizationStatus = manager.authorizationStatus
+        authorizationStatus = .notDetermined
         super.init()
+        authorizationStatus = manager.authorizationStatus
         manager.delegate = self
         manager.activityType = .fitness
         manager.desiredAccuracy = kCLLocationAccuracyBest
