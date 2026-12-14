@@ -124,6 +124,48 @@ struct RunRecord: Codable, Identifiable {
 
         return splits
     }
+
+    /// Fastest continuous segment of the requested distance, based on recorded elapsed time.
+    func fastestTime(forDistanceMeters targetDistance: Double) -> TimeInterval? {
+        guard targetDistance > 0,
+              points.count > 1,
+              points.allSatisfy({ $0.elapsedSeconds != nil }) else { return nil }
+
+        var cumulativeDistances = Array(repeating: 0.0, count: points.count)
+        for index in 1..<points.count {
+            cumulativeDistances[index] = cumulativeDistances[index - 1]
+                + (points[index].distanceFromPreviousMeters ?? 0)
+        }
+
+        guard (cumulativeDistances.last ?? 0) >= targetDistance else { return nil }
+
+        var bestTime: TimeInterval?
+        for startIndex in 0..<(points.count - 1) {
+            guard let startTime = points[startIndex].elapsedSeconds else { continue }
+            let target = cumulativeDistances[startIndex] + targetDistance
+            var endIndex = startIndex + 1
+
+            while endIndex < points.count && cumulativeDistances[endIndex] < target {
+                endIndex += 1
+            }
+            guard endIndex < points.count,
+                  let beforeTime = points[endIndex - 1].elapsedSeconds,
+                  let afterTime = points[endIndex].elapsedSeconds else { continue }
+
+            let lowerDistance = cumulativeDistances[endIndex - 1]
+            let upperDistance = cumulativeDistances[endIndex]
+            guard upperDistance > lowerDistance else { continue }
+
+            let fraction = min(1, max(0, (target - lowerDistance) / (upperDistance - lowerDistance)))
+            let finishTime = beforeTime + fraction * (afterTime - beforeTime)
+            let segmentTime = finishTime - startTime
+            if segmentTime > 0, bestTime == nil || segmentTime < bestTime! {
+                bestTime = segmentTime
+            }
+        }
+
+        return bestTime
+    }
 }
 
 /// A checkpoint is written locally while a run is in progress.
