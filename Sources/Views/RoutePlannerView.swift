@@ -27,6 +27,18 @@ struct RoutePlannerView: View {
     @State private var statusMessage = "Нажми «Рисовать» и проведи пальцем по нужному пути."
     @State private var errorMessage: String?
 
+    private var markerSourceCoordinates: [CLLocationCoordinate2D] {
+        if !routeCoordinates.isEmpty { return routeCoordinates }
+        if !drawingCoordinates.isEmpty { return drawingCoordinates }
+        return waypoints
+    }
+
+    private var displayedLineDistanceMeters: Double {
+        routeDistanceMeters > 0
+            ? routeDistanceMeters
+            : RouteGeometry.distance(of: markerSourceCoordinates)
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -93,7 +105,7 @@ struct RoutePlannerView: View {
                             }
                         }
 
-                        ForEach(RouteGeometry.kilometerMarkers(for: routeCoordinates)) { marker in
+                        ForEach(RouteGeometry.kilometerMarkers(for: markerSourceCoordinates)) { marker in
                             Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
                                 KilometerMapBadge(kilometer: marker.kilometer)
                             }
@@ -189,13 +201,13 @@ struct RoutePlannerView: View {
                 }
             }
 
-            if routeDistanceMeters > 0 {
+            if displayedLineDistanceMeters > 0 {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Длина маршрута")
+                        Text(routeDistanceMeters > 0 ? "Длина маршрута" : "Длина линии")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(String(format: "%.2f км", routeDistanceMeters / 1_000))
+                        Text(String(format: "%.2f км", displayedLineDistanceMeters / 1_000))
                             .font(.title2.bold().monospacedDigit())
                     }
                     Spacer()
@@ -203,7 +215,7 @@ struct RoutePlannerView: View {
                         Text("Отметки")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(RouteGeometry.kilometerMarkers(for: routeCoordinates).count) км")
+                        Text("\(RouteGeometry.kilometerMarkers(for: markerSourceCoordinates).count) км")
                             .font(.title3.weight(.semibold).monospacedDigit())
                     }
                 }
