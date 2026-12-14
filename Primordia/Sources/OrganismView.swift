@@ -15,11 +15,28 @@ struct OrganismView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0/30)) { frame in
             Canvas { ctx, size in
-                let t = frame.date.timeIntervalSinceReferenceDate
-                let w = size.width, h = size.height
+                render(ctx, size: size, date: frame.date)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:0).onEnded { v in
+            tap()
+            pulses = pulses.filter{ Date().timeIntervalSince($0.date)<0.7 }
+            pulses.append(Pulse(position:v.location))
+        })
+        .clipShape(RoundedRectangle(cornerRadius:24))
+        .overlay(alignment:.bottom) {
+            Text("КОСНИСЬ ДЛЯ ПОГЛОЩЕНИЯ").font(.system(size:10,weight:.semibold,design:.monospaced)).tracking(1.7)
+                .foregroundStyle(.white.opacity(0.45)).padding(.bottom,12).allowsHitTesting(false)
+        }
+    }
+    private func render(_ ctx: GraphicsContext, size: CGSize, date: Date) {
+                let t = date.timeIntervalSinceReferenceDate
+                let w = Double(size.width)
+                let h = Double(size.height)
                 let center = CGPoint(x:w/2, y:h/2)
                 let color = Color(hue:hue,saturation:0.72,brightness:0.96)
-                let radius = min(w,h) * (0.23 + Double(stage)*0.008)
+                let radius: Double = min(w,h) * (0.23 + Double(stage)*0.008)
                 var g = ctx
                 let bg = Path(CGRect(origin:.zero,size:size))
                 g.fill(bg, with:.radialGradient(Gradient(colors:[color.opacity(0.13),Color(red:0.025,green:0.06,blue:0.10)]),center:center,startRadius:0,endRadius:max(w,h)*0.7))
@@ -79,26 +96,13 @@ struct OrganismView: View {
                     }
                 }
                 for pulse in pulses {
-                    let age=frame.date.timeIntervalSince(pulse.date)
+                    let age=date.timeIntervalSince(pulse.date)
                     if age >= 0 && age < 0.65 {
                         let r=8+age*90
                         g.stroke(Path(ellipseIn:CGRect(x:pulse.position.x-r,y:pulse.position.y-r,width:2*r,height:2*r)),with:.color(color.opacity(1-age/0.65)),lineWidth:2)
                     }
                 }
                 if boost>1 { g.stroke(Path(roundedRect:CGRect(x:2,y:2,width:w-4,height:h-4),cornerRadius:24),with:.color(.yellow.opacity(0.6)),lineWidth:2) }
-            }
-        }
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance:0).onEnded { v in
-            tap()
-            pulses = pulses.filter{ Date().timeIntervalSince($0.date)<0.7 }
-            pulses.append(Pulse(position:v.location))
-        })
-        .clipShape(RoundedRectangle(cornerRadius:24))
-        .overlay(alignment:.bottom) {
-            Text("КОСНИСЬ ДЛЯ ПОГЛОЩЕНИЯ").font(.system(size:10,weight:.semibold,design:.monospaced)).tracking(1.7)
-                .foregroundStyle(.white.opacity(0.45)).padding(.bottom,12).allowsHitTesting(false)
-        }
     }
     private func cell(_ g: inout GraphicsContext, at p:CGPoint,r:Double,t:Double,color:Color,detail:Int) {
         var outline = Path()
