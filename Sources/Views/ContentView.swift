@@ -256,19 +256,40 @@ struct ContentView: View {
         }
     }
 
+    private var filteredRuns: [RunRecord] {
+        let calendar = Calendar.current
+        let now = Date()
+        let component: Calendar.Component = period == 0 ? .weekOfYear : period == 1 ? .month : .year
+        guard period < 3, let interval = calendar.dateInterval(of: component, for: now) else { return store.runs }
+        return store.runs.filter { interval.contains($0.startedAt) }
+    }
+
     private var statisticsScreen: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    Picker("Период", selection: $period) {
+                        Text("Неделя").tag(0)
+                        Text("Месяц").tag(1)
+                        Text("Год").tag(2)
+                        Text("Всё").tag(3)
+                    }.pickerStyle(.segmented)
+                    Chart {
+                        ForEach(filteredRuns) { run in
+                            BarMark(x: .value("Дата", run.startedAt, unit: .day), y: .value("Км", run.distanceKilometers))
+                                .foregroundStyle(Color.runAccent)
+                        }
+                    }.frame(height: 160)
+                    .chartYAxisLabel("км")
                     HStack(spacing: 0) {
                         metric(
                             title: "Всего пробежек",
-                            value: "\(store.runs.count)",
+                            value: "\(filteredRuns.count)",
                             unit: ""
                         )
                         metric(
                             title: "Общий километраж",
-                            value: String(format: "%.1f", store.runs.reduce(0) { $0 + $1.distanceKilometers }),
+                            value: String(format: "%.1f", filteredRuns.reduce(0) { $0 + $1.distanceKilometers }),
                             unit: "км"
                         )
                     }
@@ -276,12 +297,12 @@ struct ContentView: View {
                     HStack(spacing: 0) {
                         metric(
                             title: "Самая длинная",
-                            value: String(format: "%.2f", store.runs.map(\.distanceKilometers).max() ?? 0),
+                            value: String(format: "%.2f", filteredRuns.map(\.distanceKilometers).max() ?? 0),
                             unit: "км"
                         )
                         metric(
                             title: "Общее время",
-                            value: Self.timeString(store.runs.reduce(0) { $0 + $1.duration }),
+                            value: Self.timeString(filteredRuns.reduce(0) { $0 + $1.duration }),
                             unit: ""
                         )
                     }
@@ -453,6 +474,26 @@ private struct RunDetailView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if !run.kilometerSplits.isEmpty {
+                    Text("Темп по километрам").font(.headline)
+                    Chart(run.kilometerSplits) { split in
+                        BarMark(x: .value("Км", split.kilometer), y: .value("Мин/км", split.seconds / 60))
+                            .foregroundStyle(Color.runAccent)
+                    }.frame(height: 160)
+                }
+
+                if run.points.count > 1 {
+                    Text("Высота").font(.headline)
+                    Chart {
+                        ForEach(run.points) { point in
+                            if let elapsed = point.elapsedSeconds {
+                                LineMark(x: .value("Минуты", elapsed / 60), y: .value("Метры", point.altitude))
+                                    .foregroundStyle(.black)
+                            }
+                        }
+                    }.frame(height: 160)
                 }
 
                 if !run.kilometerSplits.isEmpty {
