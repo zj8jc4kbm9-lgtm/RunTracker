@@ -1,0 +1,251 @@
+import SwiftUI
+import MapKit
+
+struct ContentView: View {
+    @StateObject private var tracker = LocationTrackingManager()
+    @StateObject private var store = RunStore()
+    @State private var selectedTab = 0
+
+    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            runScreen
+                .tabItem {
+                    Label("Пробежка", systemImage: "figure.run")
+                }
+                .tag(0)
+
+            historyScreen
+                .tabItem {
+                    Label("История", systemImage: "clock")
+                }
+                .tag(1)
+        }
+        .tint(.blue)
+        .onReceive(clock) { _ in
+            tracker.refreshElapsed()
+        }
+        .alert("Сообщение", isPresented: Binding(
+            get: { tracker.errorMessage != nil },
+            set: { if !$0 { tracker.errorMessage = nil } }
+        )) {
+            Button("Понятно", role: .cancel) { tracker.errorMessage = nil }
+        } message: {
+            Text(tracker.errorMessage ?? "")
+        }
+    }
+
+    private var runScreen: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    Map(position: .constant(.automatic)) {
+                        if tracker.routeCoordinates.count > 1 {
+                            MapPolyline(coordinates: tracker.routeCoordinates)
+                                .stroke(.blue, lineWidth: 5)
+                        }
+                    }
+                    .frame(height: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay {
+                        if tracker.routeCoordinates.isEmpty {
+                            ContentUnavailableView(
+                                "Маршрут появится здесь",
+                                systemImage: "map",
+                                description: Text("Начни пробежку, чтобы записать GPS-трек")
+                            )
+                        }
+                    }
+
+                    HStack(spacing: 0) {
+                        metric(title: "Расстояние", value: String(format: "%.2f", tracker.distanceMeters / 1_000), unit: "км")
+                        metric(title: "Время", value: Self.timeString(tracker.elapsedSeconds), unit: "")
+                    }
+
+                    HStack(spacing: 0) {
+                        metric(title: "Средний темп", value: Self.paceString(
+                            tracker.distanceMeters >= 10
+                                ? tracker.elapsedSeconds / (tracker.distanceMeters / 1_000)
+                                : nil
+                        ), unit: "мин/км")
+                        metric(title: "Текущий темп", value: Self.paceString(tracker.currentPaceSecondsPerKilometer()), unit: "мин/км")
+                    }
+
+                    if tracker.isTracking {
+                        HStack(spacing: 12) {
+                            if tracker.isPaused {
+                                Button {
+                                    tracker.resume()
+                                } label: {
+                                    Label("Продолжить", systemImage: "play.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            } else {
+                                Button {
+                                    tracker.pause()
+                                } label: {
+                                    Label("Пауза", systemImage: "pause.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Button(role: .destructive) {
+                                if let run = tracker.finish() {
+                                    store.add(run)
+                                    selectedTab = 1
+                                }
+                            } label: {
+                                Label("Завершить", systemImage: "stop.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                        }
+                    } else {
+                        Button {
+                            tracker.start()
+                        } label: {
+                            Label("Начать пробежку", systemImage: "play.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    Text("Запись GPS работает без мобильного интернета. Не закрывай приложение принудительно во время тренировки.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding()
+            }
+            .navigationTitle("Пробежка")
+        }
+    }
+
+    private var historyScreen: some View {
+        NavigationStack {
+            Group {
+                if store.runs.isEmpty {
+                    ContentUnavailableView(
+                        "Пробежек пока нет",
+                        systemImage: "figure.run",
+                        description: Text("Завершённые тренировки появятся здесь")
+                    )
+                } else {
+                    List {
+                        ForEach(store.runs) { run in
+                            NavigationLink {
+                                RunDetailView(run: run)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(run.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.headline)
+                                    HStack {
+                                        Text(String(format: "%.2f км", run.distanceKilometers))
+                                        Text(Self.timeString(run.duration))
+                                        Text("\(Self.paceString(run.averagePaceSecondsPerKilometer)) /км")
+                                    }
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .onDelete(perform: store.delete)
+                    }
+                }
+            }
+            .navigationTitle("История")
+        }
+    }
+
+    private func metric(title: String, value: String, unit: String) -> some View {
+        VStack(spacing: 5) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 30, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+            if !unit.isEmpty {
+                Text(unit)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
+    static func timeString(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let hours = total / 3_600
+        let minutes = (total % 3_600) / 60
+        let remainder = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, remainder)
+            : String(format: "%02d:%02d", minutes, remainder)
+    }
+
+    static func paceString(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return "--:--" }
+        let total = Int(seconds.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct RunDetailView: View {
+    let run: RunRecord
+
+    private var coordinates: [CLLocationCoordinate2D] {
+        run.points.map(\.coordinate)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Map {
+                    if coordinates.count > 1 {
+                        MapPolyline(coordinates: coordinates)
+                            .stroke(.blue, lineWidth: 5)
+                    }
+                }
+                .frame(height: 300)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+
+                HStack {
+                    detailMetric("Расстояние", String(format: "%.2f км", run.distanceKilometers))
+                    detailMetric("Время", ContentView.timeString(run.duration))
+                }
+                HStack {
+                    detailMetric("Средний темп", "\(ContentView.paceString(run.averagePaceSecondsPerKilometer)) мин/км")
+                    detailMetric("Точек GPS", "\(run.points.count)")
+                }
+
+                Text(run.startedAt.formatted(date: .long, time: .shortened))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+        }
+        .navigationTitle("Тренировка")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func detailMetric(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .padding()
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
