@@ -1,0 +1,27 @@
+name: Singularity iOS
+on:
+  push:
+    branches: [singularity-game]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Singularity
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned game
+        run: xcodebuild -project Singularity.xcodeproj -scheme Singularity -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/SingularityBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/SingularityBuild/Build/Products/Release-iphoneos/Singularity.app" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Singularity-1.0.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Singularity-IPA
+          path: Singularity/Singularity-1.0.ipa
+          retention-days: 14
