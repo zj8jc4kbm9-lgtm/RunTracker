@@ -1,7 +1,7 @@
 import Foundation
 import CoreLocation
 
-struct RoutePoint: Codable, Identifiable {
+struct RoutePoint: Codable, Identifiable, Sendable {
     var id: UUID
     let latitude: Double
     let longitude: Double
