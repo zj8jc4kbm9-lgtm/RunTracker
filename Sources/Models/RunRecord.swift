@@ -70,6 +70,16 @@ struct RunSplit: Identifiable {
     var id: Int { kilometer }
 }
 
+struct RunPlaybackSample {
+    let coordinate: CLLocationCoordinate2D
+    let elapsedSeconds: TimeInterval
+    let distanceMeters: Double
+    let paceSecondsPerKilometer: Double?
+    let speedKilometersPerHour: Double?
+    let altitudeMeters: Double
+    let pointIndex: Int
+}
+
 struct RunRecord: Codable, Identifiable {
     let id: UUID
     let startedAt: Date
@@ -86,6 +96,40 @@ struct RunRecord: Codable, Identifiable {
         distanceMeters / 1_000
     }
 
+    var hasPlaybackData: Bool {
+        points.count > 1 && points.allSatisfy { $0.elapsedSeconds != nil }
+    }
+
+    /// Kilometer markers use the accepted GPS segment distances, not raw coordinate jumps.
+    var kilometerMarkers: [KilometerMarker] {
+        guard points.count > 1 else { return [] }
+        var markers: [KilometerMarker] = []
+        var cumulativeDistance = 0.0
+        var nextMarkerDistance = 1_000.0
+
+        for index in 1..<points.count {
+            let segmentDistance = max(0, points[index].distanceFromPreviousMeters ?? 0)
+            guard segmentDistance > 0 else { continue }
+
+            while nextMarkerDistance <= cumulativeDistance + segmentDistance {
+                let fraction = (nextMarkerDistance - cumulativeDistance) / segmentDistance
+                markers.append(
+                    KilometerMarker(
+                        kilometer: markers.count + 1,
+                        coordinate: RouteGeometry.interpolate(
+                            points[index - 1].coordinate,
+                            points[index].coordinate,
+                            fraction: fraction
+                        )
+                    )
+                )
+                nextMarkerDistance += 1_000
+            }
+            cumulativeDistance += segmentDistance
+        }
+        return markers
+    }
+
     /// Full kilometre splits, calculated from elapsed workout time so pauses aren't counted.
     var kilometerSplits: [RunSplit] {
         guard points.count > 1,
@@ -93,7 +137,7 @@ struct RunRecord: Codable, Identifiable {
 
         var cumulativeDistance = 0.0
         var nextBoundary = 1_000.0
-        var previousBoundaryTime = 0.0
+        var previousBoundaryTime = points.first?.elapsedSeconds ?? 0
         var splits: [RunSplit] = []
 
         for index in 1..<points.count {
@@ -123,6 +167,95 @@ struct RunRecord: Codable, Identifiable {
         }
 
         return splits
+    }
+
+    /// Returns the route position and the metrics recorded at a playback time.
+    func sample(at requestedElapsed: TimeInterval) -> RunPlaybackSample? {
+        guard hasPlaybackData,
+              let first = points.first,
+              let last = points.last,
+              let firstElapsed = first.elapsedSeconds,
+              let lastElapsed = last.elapsedSeconds else { return nil }
+
+        let target = min(lastElapsed, max(firstElapsed, requestedElapsed))
+        var cumulativeDistance = 0.0
+
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            guard let previousElapsed = previous.elapsedSeconds,
+                  let currentElapsed = current.elapsedSeconds else { continue }
+
+            let segmentDistance = max(0, current.distanceFromPreviousMeters ?? 0)
+            if target <= currentElapsed {
+                let elapsedSpan = currentElapsed - previousElapsed
+                let fraction = elapsedSpan > 0
+                    ? min(1, max(0, (target - previousElapsed) / elapsedSpan))
+                    : 1
+                let coordinate = RouteGeometry.interpolate(
+                    previous.coordinate,
+                    current.coordinate,
+                    fraction: fraction
+                )
+                let distance = cumulativeDistance + segmentDistance * fraction
+                let windowStart = max(firstElapsed, target - 30)
+                let windowDistance = max(0, distance - distanceMeters(at: windowStart))
+                let windowDuration = max(0, target - windowStart)
+                let pace = windowDistance >= 5 && windowDuration > 0
+                    ? windowDuration / (windowDistance / 1_000)
+                    : nil
+                let speed = pace.map { 3_600 / $0 }
+                let altitude = previous.altitude + (current.altitude - previous.altitude) * fraction
+
+                return RunPlaybackSample(
+                    coordinate: coordinate,
+                    elapsedSeconds: target,
+                    distanceMeters: distance,
+                    paceSecondsPerKilometer: pace,
+                    speedKilometersPerHour: speed,
+                    altitudeMeters: altitude,
+                    pointIndex: index
+                )
+            }
+            cumulativeDistance += segmentDistance
+        }
+
+        return RunPlaybackSample(
+            coordinate: last.coordinate,
+            elapsedSeconds: lastElapsed,
+            distanceMeters: points.reduce(0) { $0 + ($1.distanceFromPreviousMeters ?? 0) },
+            paceSecondsPerKilometer: nil,
+            speedKilometersPerHour: nil,
+            altitudeMeters: last.altitude,
+            pointIndex: points.count - 1
+        )
+    }
+
+    private func distanceMeters(at elapsed: TimeInterval) -> Double {
+        guard points.count > 1 else { return 0 }
+        var cumulativeDistance = 0.0
+
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            let segmentDistance = max(0, current.distanceFromPreviousMeters ?? 0)
+
+            guard let previousElapsed = previous.elapsedSeconds,
+                  let currentElapsed = current.elapsedSeconds else {
+                cumulativeDistance += segmentDistance
+                continue
+            }
+
+            if elapsed <= currentElapsed {
+                let span = currentElapsed - previousElapsed
+                let fraction = span > 0
+                    ? min(1, max(0, (elapsed - previousElapsed) / span))
+                    : 1
+                return cumulativeDistance + segmentDistance * fraction
+            }
+            cumulativeDistance += segmentDistance
+        }
+        return cumulativeDistance
     }
 
     /// Fastest continuous segment of the requested distance, based on recorded elapsed time.
