@@ -8,9 +8,6 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
-    dependencies:
-      - target: RunWidget
-        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app
@@ -18,17 +15,3 @@ targets:
         INFOPLIST_FILE: Sources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
-  RunWidget:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: RunWidget
-      - path: Sources/Models/RunActivityAttributes.swift
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app.RunWidget
-        SWIFT_VERSION: "5.9"
-        INFOPLIST_FILE: RunWidget/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
