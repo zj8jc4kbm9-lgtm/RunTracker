@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import Charts
 
 struct ContentView: View {
     @StateObject private var tracker = LocationTrackingManager()
@@ -12,6 +13,9 @@ struct ContentView: View {
         fallback: .automatic
     )
     @State private var selectedTab = 0
+    @State private var selectedRouteID: UUID?
+    @State private var period = 0
+    @State private var recordsExpanded = false
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -41,7 +45,7 @@ struct ContentView: View {
                 }
                 .tag(3)
         }
-        .tint(.blue)
+        .tint(.black)
         .onAppear {
             locationService.start()
         }
@@ -66,13 +70,29 @@ struct ContentView: View {
         }
     }
 
+    private var selectedRoute: PlannedRoute? {
+        routeStore.routes.first { $0.id == selectedRouteID }
+    }
+
     private var runScreen: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    if !tracker.isTracking {
+                        Picker("Маршрут", selection: $selectedRouteID) {
+                            Text("Без маршрута").tag(UUID?.none)
+                            ForEach(routeStore.routes) { route in
+                                Text(route.name).tag(Optional(route.id))
+                            }
+                        }.pickerStyle(.menu)
+                    }
                     Map(position: $runMapPosition) {
+                        if let route = selectedRoute {
+                            MapPolyline(coordinates: route.coordinates.map(\.coordinate))
+                                .stroke(.gray, style: StrokeStyle(lineWidth: 4, dash: [7, 5]))
+                        }
                         if let userCoordinate = locationService.coordinate {
-                            Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                            Annotation("", coordinate: userCoordinate, anchor: .center) {
                                 UserLocationMapDot()
                             }
                         }
@@ -81,7 +101,7 @@ struct ContentView: View {
                             MapPolyline(coordinates: tracker.routeCoordinates)
                                 .stroke(.black.opacity(0.55), lineWidth: 10)
                             MapPolyline(coordinates: tracker.routeCoordinates)
-                                .stroke(.cyan, lineWidth: 5)
+                                .stroke(Color.runAccent, lineWidth: 4)
                         }
 
                         ForEach(RouteGeometry.kilometerMarkers(for: tracker.points)) { marker in
@@ -91,26 +111,25 @@ struct ContentView: View {
                         }
                     }
                     .mapStyle(satelliteMapEnabled ? .imagery : .standard)
-                    .mapControls {
-                        MapUserLocationButton()
-                        MapCompass()
-                        MapScaleView()
-                    }
+
                     .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .overlay(alignment: .topTrailing) {
-                        MapLayerPicker(isSatellite: $satelliteMapEnabled)
-                            .padding(10)
+                        VStack(spacing: 8) {
+                            MapLayerPicker(isSatellite: $satelliteMapEnabled)
+                            Button {
+                                if let point = locationService.coordinate {
+                                    runMapPosition = .region(MKCoordinateRegion(center: point, latitudinalMeters: 1200, longitudinalMeters: 1200))
+                                }
+                            } label: {
+                                Image(systemName: "location.fill")
+                                    .frame(width: 44, height: 44)
+                                    .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .accessibilityLabel("Моё местоположение")
+                        }.padding(12)
                     }
-                    .overlay {
-                        if tracker.routeCoordinates.isEmpty {
-                            ContentUnavailableView(
-                                "Маршрут появится здесь",
-                                systemImage: "map",
-                                description: Text("Начни пробежку, чтобы записать GPS-трек")
-                            )
-                        }
-                    }
+
 
                     if tracker.isRecoveredSession {
                         Label(
@@ -136,6 +155,13 @@ struct ContentView: View {
                         metric(title: "Текущий темп", value: Self.paceString(tracker.currentPaceSecondsPerKilometer()), unit: "мин/км")
                     }
 
+                    if let route = selectedRoute {
+                        let remaining = max(0, route.distanceMeters - tracker.distanceMeters)
+                        HStack(spacing: 0) {
+                            metric(title: "Осталось", value: String(format: "%.2f", remaining / 1000), unit: "км")
+                            metric(title: "Прогноз финиша", value: tracker.distanceMeters > 50 ? Self.timeString(tracker.elapsedSeconds + remaining * tracker.elapsedSeconds / tracker.distanceMeters) : "—", unit: "общее время")
+                        }
+                    }
                     if tracker.isTracking {
                         HStack(spacing: 12) {
                             if tracker.isPaused {
@@ -178,6 +204,8 @@ struct ContentView: View {
                                 .padding(.vertical, 7)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.runAccent)
+                        .foregroundStyle(.black)
                     }
 
                     Text("Запись GPS работает без мобильного интернета. Не закрывай приложение принудительно во время тренировки.")
@@ -258,9 +286,8 @@ struct ContentView: View {
                         )
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Личные рекорды")
-                            .font(.headline)
+                    DisclosureGroup("Личные рекорды", isExpanded: $recordsExpanded) {
+                        VStack(alignment: .leading, spacing: 12) {
 
                         ForEach(Array(bestDistances.enumerated()), id: \.offset) { entry in
                             let item = entry.element
@@ -283,6 +310,7 @@ struct ContentView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                        }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
                     .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
@@ -358,7 +386,7 @@ private struct RunDetailView: View {
             VStack(spacing: 18) {
                 Map(position: $cameraPosition) {
                     if let userCoordinate = locationService.coordinate {
-                        Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                        Annotation("", coordinate: userCoordinate, anchor: .center) {
                             UserLocationMapDot()
                         }
                     }
@@ -367,7 +395,7 @@ private struct RunDetailView: View {
                         MapPolyline(coordinates: coordinates)
                             .stroke(.black.opacity(0.55), lineWidth: 10)
                         MapPolyline(coordinates: coordinates)
-                            .stroke(.cyan, lineWidth: 5)
+                            .stroke(Color.runAccent, lineWidth: 4)
                     }
 
                     if let first = coordinates.first {
