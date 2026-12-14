@@ -9,6 +9,7 @@ private enum RoutePlannerSection: String, CaseIterable {
 
 struct RoutePlannerView: View {
     @ObservedObject var store: PlannedRouteStore
+    @ObservedObject var locationService: SharedLocationService
 
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @State private var selectedSection: RoutePlannerSection = .build
@@ -18,31 +19,26 @@ struct RoutePlannerView: View {
     )
     @State private var waypoints: [CLLocationCoordinate2D] = []
     @State private var routeCoordinates: [CLLocationCoordinate2D] = []
+    @State private var drawingCoordinates: [CLLocationCoordinate2D] = []
     @State private var routeDistanceMeters = 0.0
     @State private var routeName = "Мой маршрут"
+    @State private var isDrawing = false
     @State private var isCalculating = false
+    @State private var statusMessage = "Нажми «Рисовать» и проведи пальцем по нужному пути."
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
-                Picker("Раздел маршрутов", selection: $selectedSection) {
-                    ForEach(RoutePlannerSection.allCases, id: \.self) { section in
-                        Text(section.rawValue).tag(section)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-
+            Group {
                 if selectedSection == .build {
                     builder
                 } else {
                     savedRoutes
                 }
             }
-            .padding(.top, 8)
-            .navigationTitle("Маршруты")
+            .navigationTitle(selectedSection == .build ? "" : "Маршруты")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(selectedSection == .build ? .hidden : .visible, for: .navigationBar)
             .alert("Не удалось построить маршрут", isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
@@ -55,120 +51,200 @@ struct RoutePlannerView: View {
     }
 
     private var builder: some View {
-        VStack(spacing: 14) {
+        GeometryReader { _ in
             MapReader { proxy in
-                Map(position: $cameraPosition) {
-                    UserAnnotation()
+                ZStack {
+                    Map(position: $cameraPosition) {
+                        if let userCoordinate = locationService.coordinate {
+                            Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                                UserLocationMapDot()
+                            }
+                        }
 
-                    if routeCoordinates.count > 1 {
-                        MapPolyline(coordinates: routeCoordinates)
-                            .stroke(.blue, lineWidth: 6)
+                        if routeCoordinates.count > 1 {
+                            MapPolyline(coordinates: routeCoordinates)
+                                .stroke(.black.opacity(0.55), lineWidth: 10)
+                            MapPolyline(coordinates: routeCoordinates)
+                                .stroke(.cyan, lineWidth: 5)
+                        }
+
+                        if drawingCoordinates.count > 1 {
+                            MapPolyline(coordinates: drawingCoordinates)
+                                .stroke(.orange, style: StrokeStyle(lineWidth: 4, lineCap: .round, dash: [8, 6]))
+                        }
+
+                        if let first = routeCoordinates.first {
+                            Annotation("Старт", coordinate: first, anchor: .center) {
+                                RouteEndpointMapDot(label: "S", color: .green)
+                            }
+                        } else if let first = waypoints.first {
+                            Annotation("Старт", coordinate: first, anchor: .center) {
+                                RouteEndpointMapDot(label: "S", color: .green)
+                            }
+                        }
+
+                        if routeCoordinates.count > 1, let last = routeCoordinates.last {
+                            Annotation("Финиш", coordinate: last, anchor: .center) {
+                                RouteEndpointMapDot(label: "F", color: .red)
+                            }
+                        } else if waypoints.count > 1, let last = waypoints.last {
+                            Annotation("Финиш", coordinate: last, anchor: .center) {
+                                RouteEndpointMapDot(label: "F", color: .red)
+                            }
+                        }
+
+                        ForEach(RouteGeometry.kilometerMarkers(for: routeCoordinates)) { marker in
+                            Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
+                                KilometerMapBadge(kilometer: marker.kilometer)
+                            }
+                        }
+                    }
+                    .mapStyle(satelliteMapEnabled ? .imagery : .standard)
+                    .mapControls {
+                        MapUserLocationButton()
+                        MapCompass()
+                        MapScaleView()
+                    }
+                    .ignoresSafeArea(edges: .top)
+                    .onTapGesture { screenPoint in
+                        guard !isDrawing,
+                              let coordinate = proxy.convert(screenPoint, from: .local) else { return }
+                        addMapPoint(coordinate)
                     }
 
-                    ForEach(Array(waypoints.enumerated()), id: \.offset) { index, coordinate in
-                        Marker(
-                            index == 0 ? "Старт" : (index == waypoints.count - 1 ? "Финиш" : "Точка \(index + 1)"),
-                            systemImage: index == 0 ? "flag.fill" : (index == waypoints.count - 1 ? "flag.checkered" : "mappin"),
-                            coordinate: coordinate
-                        )
-                        .tint(index == 0 ? .green : (index == waypoints.count - 1 ? .red : .orange))
+                    if isDrawing {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                    .onChanged { value in
+                                        guard let coordinate = proxy.convert(value.location, from: .local) else { return }
+                                        if let previous = drawingCoordinates.last {
+                                            let distance = CLLocation(
+                                                latitude: previous.latitude,
+                                                longitude: previous.longitude
+                                            ).distance(from: CLLocation(
+                                                latitude: coordinate.latitude,
+                                                longitude: coordinate.longitude
+                                            ))
+                                            guard distance >= 4 else { return }
+                                        }
+                                        drawingCoordinates.append(coordinate)
+                                    }
+                                    .onEnded { _ in
+                                        let drawnLine = drawingCoordinates
+                                        isDrawing = false
+                                        guard drawnLine.count > 1 else {
+                                            drawingCoordinates = []
+                                            return
+                                        }
+                                        Task {
+                                            await calculateRoute(from: drawnLine)
+                                        }
+                                    }
+                            )
                     }
+
+                    VStack(spacing: 0) {
+                        topBar
+                            .padding(.top, 8)
+
+                        Spacer()
+
+                        bottomPanel
+                            .padding(.bottom, 8)
+                    }
+                    .padding(.horizontal, 14)
                 }
-                .mapStyle(satelliteMapEnabled ? .imagery : .standard)
-                .mapControls {
-                    MapUserLocationButton()
-                    MapCompass()
-                    MapScaleView()
-                }
-                .overlay(alignment: .topTrailing) {
-                    MapLayerPicker(isSatellite: $satelliteMapEnabled)
-                        .padding(12)
-                }
-                .overlay(alignment: .bottom) {
-                    Text(mapInstruction)
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, 12)
-                }
-                .onTapGesture { screenPoint in
-                    guard let coordinate = proxy.convert(screenPoint, from: .local) else { return }
-                    addMapPoint(coordinate)
+                .background(Color(uiColor: .systemBackground))
+            }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Picker("Раздел маршрутов", selection: $selectedSection) {
+                ForEach(RoutePlannerSection.allCases, id: \.self) { section in
+                    Text(section.rawValue).tag(section)
                 }
             }
-            .frame(height: 350)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .padding(.horizontal)
+            .pickerStyle(.segmented)
+            .padding(5)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
 
-            HStack {
-                Label(
-                    waypoints.isEmpty ? "Точки не выбраны" : "Точек маршрута: \(waypoints.count)",
-                    systemImage: "mappin.and.ellipse"
-                )
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+            MapLayerPicker(isSatellite: $satelliteMapEnabled)
+        }
+    }
 
-                Spacer()
+    private var bottomPanel: some View {
+        VStack(spacing: 11) {
+            HStack(alignment: .center) {
+                Label(statusMessage, systemImage: isDrawing ? "pencil.tip.crop.circle" : "point.topleft.down.curvedto.point.bottomright.up")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !waypoints.isEmpty {
-                    Button("Убрать последнюю") {
-                        _ = waypoints.popLast()
-                        routeCoordinates = []
-                        routeDistanceMeters = 0
-                    }
-                    .font(.footnote)
+                if isCalculating {
+                    ProgressView()
                 }
             }
-            .padding(.horizontal)
 
             if routeDistanceMeters > 0 {
                 HStack {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("Длина маршрута")
-                            .font(.subheadline)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(String(format: "%.2f км", routeDistanceMeters / 1_000))
                             .font(.title2.bold().monospacedDigit())
                     }
                     Spacer()
-                    Label("Пеший маршрут", systemImage: "figure.walk")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("Отметки")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("\(RouteGeometry.kilometerMarkers(for: routeCoordinates).count) км")
+                            .font(.title3.semibold().monospacedDigit())
+                    }
                 }
-                .padding()
-                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal)
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
+                Button {
+                    isDrawing.toggle()
+                    drawingCoordinates = []
+                    statusMessage = isDrawing
+                        ? "Проведи пальцем по дорогам и тропам. Отпусти, чтобы проложить маршрут."
+                        : "Перемещай карту или нажимай на неё, чтобы добавить точки."
+                } label: {
+                    Label(isDrawing ? "Рисуешь…" : "Рисовать", systemImage: "pencil.tip")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isDrawing ? .orange : .blue)
+                .disabled(isCalculating)
+
+                Button {
+                    undoLastPoint()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .frame(width: 42)
+                }
+                .buttonStyle(.bordered)
+                .disabled((waypoints.isEmpty && drawingCoordinates.isEmpty) || isCalculating)
+
                 Button {
                     resetRoute()
                 } label: {
-                    Label("Сбросить", systemImage: "arrow.counterclockwise")
-                        .frame(maxWidth: .infinity)
+                    Image(systemName: "trash")
+                        .frame(width: 42)
                 }
                 .buttonStyle(.bordered)
-                .disabled(waypoints.isEmpty)
-
-                Button {
-                    Task { await calculateRoute() }
-                } label: {
-                    if isCalculating {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Label("Построить", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(waypoints.count < 2 || isCalculating)
+                .disabled((waypoints.isEmpty && routeCoordinates.isEmpty && drawingCoordinates.isEmpty) || isCalculating)
             }
-            .padding(.horizontal)
 
             if routeDistanceMeters > 0 {
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     TextField("Название маршрута", text: $routeName)
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.done)
@@ -180,21 +256,30 @@ struct RoutePlannerView: View {
                             coordinates: routeCoordinates
                         )
                         routeName = "Мой маршрут"
+                        resetRoute()
                         selectedSection = .saved
                     } label: {
                         Label("Сохранить", systemImage: "bookmark.fill")
                     }
                     .buttonStyle(.borderedProminent)
                 }
-                .padding(.horizontal)
             }
-
-            Spacer(minLength: 0)
         }
+        .padding(13)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 
     private var savedRoutes: some View {
-        Group {
+        VStack(spacing: 0) {
+            Picker("Раздел маршрутов", selection: $selectedSection) {
+                ForEach(RoutePlannerSection.allCases, id: \.self) { section in
+                    Text(section.rawValue).tag(section)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding()
+
             if store.routes.isEmpty {
                 ContentUnavailableView(
                     "Сохранённых маршрутов пока нет",
@@ -205,7 +290,7 @@ struct RoutePlannerView: View {
                 List {
                     ForEach(store.routes) { route in
                         NavigationLink {
-                            PlannedRouteDetailView(route: route)
+                            PlannedRouteDetailView(route: route, locationService: locationService)
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(route.name)
@@ -213,6 +298,7 @@ struct RoutePlannerView: View {
                                 HStack {
                                     Text(String(format: "%.2f км", route.distanceKilometers))
                                     Text(route.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    Text("\(route.kilometerMarkers.count) отметок")
                                 }
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -227,21 +313,21 @@ struct RoutePlannerView: View {
         }
     }
 
-    private var mapInstruction: String {
-        if waypoints.isEmpty {
-            return "Нажми на карту, чтобы выбрать старт"
-        }
-        if waypoints.count == 1 {
-            return "Выбери финиш или добавь промежуточные точки"
-        }
-        if routeCoordinates.isEmpty {
-            return "Добавляй точки по пути или нажми «Построить»"
-        }
-        return "Маршрут построен — его можно сохранить"
-    }
-
     private func addMapPoint(_ coordinate: CLLocationCoordinate2D) {
         waypoints.append(coordinate)
+        routeCoordinates = []
+        routeDistanceMeters = 0
+        statusMessage = "Точек: \(waypoints.count). Добавь ещё или нажми «Рисовать»."
+    }
+
+    private func undoLastPoint() {
+        if !drawingCoordinates.isEmpty {
+            drawingCoordinates.removeLast()
+        } else if !waypoints.isEmpty {
+            waypoints.removeLast()
+        } else {
+            routeCoordinates = []
+        }
         routeCoordinates = []
         routeDistanceMeters = 0
     }
@@ -249,41 +335,54 @@ struct RoutePlannerView: View {
     private func resetRoute() {
         waypoints = []
         routeCoordinates = []
+        drawingCoordinates = []
         routeDistanceMeters = 0
-        isCalculating = false
+        isDrawing = false
+        statusMessage = "Нажми «Рисовать» и проведи пальцем по нужному пути."
     }
 
     @MainActor
-    private func calculateRoute() async {
-        guard waypoints.count >= 2 else { return }
-
+    private func calculateRoute(from rawCoordinates: [CLLocationCoordinate2D]) async {
+        guard rawCoordinates.count > 1 else { return }
         isCalculating = true
-        errorMessage = nil
+        routeCoordinates = []
+        routeDistanceMeters = 0
+        statusMessage = "Привязываю линию к пешеходным дорогам…"
+
+        let simplified = RouteGeometry.simplify(rawCoordinates, toleranceMeters: 30)
+        let routeWaypoints = RouteGeometry.cappedWaypoints(simplified, maximumCount: 7)
+
+        await buildWalkingRoute(through: routeWaypoints)
+    }
+
+    @MainActor
+    private func buildWalkingRoute(through routeWaypoints: [CLLocationCoordinate2D]) async {
+        guard routeWaypoints.count > 1 else {
+            isCalculating = false
+            errorMessage = "Нарисуй маршрут подлиннее, чтобы можно было определить направление."
+            return
+        }
+
         var combinedCoordinates: [CLLocationCoordinate2D] = []
-        var combinedDistance = 0.0
 
         do {
-            // Each selected map point becomes a waypoint; Apple walking directions
-            // are requested for every segment in sequence.
-            for index in 0..<(waypoints.count - 1) {
+            for index in 0..<(routeWaypoints.count - 1) {
                 let request = MKDirections.Request()
                 request.source = MKMapItem(
-                    placemark: MKPlacemark(coordinate: waypoints[index])
+                    placemark: MKPlacemark(coordinate: routeWaypoints[index])
                 )
                 request.destination = MKMapItem(
-                    placemark: MKPlacemark(coordinate: waypoints[index + 1])
+                    placemark: MKPlacemark(coordinate: routeWaypoints[index + 1])
                 )
                 request.transportType = .walking
-                request.requestsAlternateRoutes = true
+                request.requestsAlternateRoutes = false
 
                 let response = try await MKDirections(request: request).calculate()
-                guard let segment = response.routes.min(by: {
-                    $0.expectedTravelTime < $1.expectedTravelTime
-                }) else {
+                guard let route = response.routes.first else {
                     throw RoutePlanningError.noWalkingRoute
                 }
 
-                let polyline = segment.polyline
+                let polyline = route.polyline
                 var segmentCoordinates = Array(
                     repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0),
                     count: polyline.pointCount
@@ -297,25 +396,28 @@ struct RoutePlannerView: View {
                     segmentCoordinates.removeFirst()
                 }
                 combinedCoordinates.append(contentsOf: segmentCoordinates)
-                combinedDistance += segment.distance
             }
 
-            guard combinedCoordinates.count >= 2 else {
+            guard combinedCoordinates.count > 1 else {
                 throw RoutePlanningError.noWalkingRoute
             }
 
             routeCoordinates = combinedCoordinates
-            routeDistanceMeters = combinedDistance
-            let fullRoute = MKPolyline(
+            routeDistanceMeters = RouteGeometry.distance(of: combinedCoordinates)
+            drawingCoordinates = []
+            waypoints = [combinedCoordinates[0], combinedCoordinates[combinedCoordinates.count - 1]]
+            let polyline = MKPolyline(
                 coordinates: combinedCoordinates,
                 count: combinedCoordinates.count
             )
-            cameraPosition = .rect(fullRoute.boundingMapRect)
-            isCalculating = false
+            cameraPosition = .rect(polyline.boundingMapRect)
+            statusMessage = "Маршрут построен. Километровые отметки добавлены автоматически."
         } catch {
             errorMessage = error.localizedDescription
-            isCalculating = false
+            statusMessage = "Не удалось привязать весь рисунок к пешеходным дорогам."
         }
+
+        isCalculating = false
     }
 }
 
@@ -323,14 +425,16 @@ private enum RoutePlanningError: LocalizedError {
     case noWalkingRoute
 
     var errorDescription: String? {
-        "Для одного из участков не удалось найти пешеходный маршрут. Попробуй передвинуть точку на ближайшую дорогу или тропу."
+        "Apple Maps не нашёл пешеходный путь для одного из участков. Попробуй нарисовать линию ближе к дороге или тропе либо сократить этот участок."
     }
 }
 
 private struct PlannedRouteDetailView: View {
     let route: PlannedRoute
+    @ObservedObject var locationService: SharedLocationService
 
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
+    @State private var cameraPosition = MapCameraPosition.automatic
 
     private var coordinates: [CLLocationCoordinate2D] {
         route.coordinates.map(\.coordinate)
@@ -339,18 +443,48 @@ private struct PlannedRouteDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Map {
+                Map(position: $cameraPosition) {
+                    if let userCoordinate = locationService.coordinate {
+                        Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                            UserLocationMapDot()
+                        }
+                    }
+
                     if coordinates.count > 1 {
                         MapPolyline(coordinates: coordinates)
-                            .stroke(.blue, lineWidth: 6)
+                            .stroke(.black.opacity(0.55), lineWidth: 10)
+                        MapPolyline(coordinates: coordinates)
+                            .stroke(.cyan, lineWidth: 5)
+                    }
+
+                    if let first = coordinates.first {
+                        Annotation("Старт", coordinate: first, anchor: .center) {
+                            RouteEndpointMapDot(label: "S", color: .green)
+                        }
+                    }
+                    if let last = coordinates.last, coordinates.count > 1 {
+                        Annotation("Финиш", coordinate: last, anchor: .center) {
+                            RouteEndpointMapDot(label: "F", color: .red)
+                        }
+                    }
+
+                    ForEach(route.kilometerMarkers) { marker in
+                        Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
+                            KilometerMapBadge(kilometer: marker.kilometer)
+                        }
                     }
                 }
                 .mapStyle(satelliteMapEnabled ? .imagery : .standard)
+                .mapControls {
+                    MapUserLocationButton()
+                    MapCompass()
+                    MapScaleView()
+                }
                 .overlay(alignment: .topTrailing) {
                     MapLayerPicker(isSatellite: $satelliteMapEnabled)
                         .padding(12)
                 }
-                .frame(height: 360)
+                .frame(height: 420)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
 
                 HStack {
@@ -363,10 +497,10 @@ private struct PlannedRouteDetailView: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 5) {
-                        Text("Точек маршрута")
+                        Text("Километровые отметки")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Text("\(route.coordinates.count)")
+                        Text("\(route.kilometerMarkers.count)")
                             .font(.title2.bold().monospacedDigit())
                     }
                 }
@@ -381,5 +515,56 @@ private struct PlannedRouteDetailView: View {
         }
         .navigationTitle(route.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            let rect = MKPolyline(coordinates: coordinates, count: coordinates.count).boundingMapRect
+            cameraPosition = .rect(rect)
+        }
+    }
+}
+
+private struct UserLocationMapDot: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(.white)
+                .frame(width: 24, height: 24)
+            Circle()
+                .fill(.blue)
+                .frame(width: 16, height: 16)
+            Circle()
+                .stroke(.white.opacity(0.8), lineWidth: 1.5)
+                .frame(width: 24, height: 24)
+        }
+        .shadow(color: .black.opacity(0.3), radius: 3)
+    }
+}
+
+private struct RouteEndpointMapDot: View {
+    let label: String
+    let color: Color
+
+    var body: some View {
+        Text(label)
+            .font(.caption2.bold())
+            .foregroundStyle(.white)
+            .frame(width: 24, height: 24)
+            .background(color, in: Circle())
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.25), radius: 3)
+    }
+}
+
+private struct KilometerMapBadge: View {
+    let kilometer: Int
+
+    var body: some View {
+        Text("\(kilometer) км")
+            .font(.caption2.bold())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.78), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.85), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 3)
     }
 }
