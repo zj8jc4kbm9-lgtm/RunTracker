@@ -4,6 +4,8 @@ import MapKit
 struct ContentView: View {
     @StateObject private var tracker = LocationTrackingManager()
     @StateObject private var store = RunStore()
+    @StateObject private var routeStore = PlannedRouteStore()
+    @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @State private var selectedTab = 0
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -16,17 +18,23 @@ struct ContentView: View {
                 }
                 .tag(0)
 
+            RoutePlannerView(store: routeStore)
+                .tabItem {
+                    Label("Маршруты", systemImage: "map")
+                }
+                .tag(1)
+
             historyScreen
                 .tabItem {
                     Label("История", systemImage: "clock")
                 }
-                .tag(1)
+                .tag(2)
 
             statisticsScreen
                 .tabItem {
                     Label("Статистика", systemImage: "chart.bar")
                 }
-                .tag(2)
+                .tag(3)
         }
         .tint(.blue)
         .onReceive(clock) { _ in
@@ -52,8 +60,13 @@ struct ContentView: View {
                                 .stroke(.blue, lineWidth: 5)
                         }
                     }
+                    .mapStyle(satelliteMapEnabled ? .imagery : .standard)
                     .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(alignment: .topTrailing) {
+                        MapLayerPicker(isSatellite: $satelliteMapEnabled)
+                            .padding(10)
+                    }
                     .overlay {
                         if tracker.routeCoordinates.isEmpty {
                             ContentUnavailableView(
@@ -111,7 +124,7 @@ struct ContentView: View {
                             Button(role: .destructive) {
                                 if let run = tracker.finish() {
                                     store.add(run)
-                                    selectedTab = 1
+                                    selectedTab = 2
                                 }
                             } label: {
                                 Label("Завершить", systemImage: "stop.fill")
@@ -295,6 +308,7 @@ struct ContentView: View {
 
 private struct RunDetailView: View {
     let run: RunRecord
+    @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @State private var shareURL: URL?
     @State private var exportError: String?
 
@@ -311,8 +325,13 @@ private struct RunDetailView: View {
                             .stroke(.blue, lineWidth: 5)
                     }
                 }
+                .mapStyle(satelliteMapEnabled ? .imagery : .standard)
                 .frame(height: 300)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(alignment: .topTrailing) {
+                    MapLayerPicker(isSatellite: $satelliteMapEnabled)
+                        .padding(10)
+                }
 
                 HStack {
                     detailMetric("Расстояние", String(format: "%.2f км", run.distanceKilometers))
