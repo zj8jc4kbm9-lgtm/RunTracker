@@ -209,6 +209,20 @@ struct RoutePlannerView: View {
                 }
             }
 
+            if waypoints.count > 1 && routeCoordinates.isEmpty && !isDrawing {
+                Button {
+                    Task {
+                        let routeWaypoints = RouteGeometry.cappedWaypoints(waypoints, maximumCount: 7)
+                        await buildWalkingRoute(through: routeWaypoints)
+                    }
+                } label: {
+                    Label("Построить по точкам", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isCalculating)
+            }
+
             HStack(spacing: 9) {
                 Button {
                     isDrawing.toggle()
