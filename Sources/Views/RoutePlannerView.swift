@@ -16,8 +16,7 @@ struct RoutePlannerView: View {
         followsHeading: false,
         fallback: .automatic
     )
-    @State private var startCoordinate: CLLocationCoordinate2D?
-    @State private var finishCoordinate: CLLocationCoordinate2D?
+    @State private var waypoints: [CLLocationCoordinate2D] = []
     @State private var routeCoordinates: [CLLocationCoordinate2D] = []
     @State private var routeDistanceMeters = 0.0
     @State private var routeName = "Мой маршрут"
@@ -66,14 +65,13 @@ struct RoutePlannerView: View {
                             .stroke(.blue, lineWidth: 6)
                     }
 
-                    if let startCoordinate {
-                        Marker("Старт", systemImage: "flag.fill", coordinate: startCoordinate)
-                            .tint(.green)
-                    }
-
-                    if let finishCoordinate {
-                        Marker("Финиш", systemImage: "flag.checkered", coordinate: finishCoordinate)
-                            .tint(.red)
+                    ForEach(Array(waypoints.enumerated()), id: \.offset) { index, coordinate in
+                        Marker(
+                            index == 0 ? "Старт" : (index == waypoints.count - 1 ? "Финиш" : "Точка \(index + 1)"),
+                            systemImage: index == 0 ? "flag.fill" : (index == waypoints.count - 1 ? "flag.checkered" : "mappin"),
+                            coordinate: coordinate
+                        )
+                        .tint(index == 0 ? .green : (index == waypoints.count - 1 ? .red : .orange))
                     }
                 }
                 .mapStyle(satelliteMapEnabled ? .imagery : .standard)
@@ -103,9 +101,24 @@ struct RoutePlannerView: View {
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .padding(.horizontal)
 
-            HStack(spacing: 12) {
-                pointStatus(title: "Старт", isSelected: startCoordinate != nil, color: .green)
-                pointStatus(title: "Финиш", isSelected: finishCoordinate != nil, color: .red)
+            HStack {
+                Label(
+                    waypoints.isEmpty ? "Точки не выбраны" : "Точек маршрута: \(waypoints.count)",
+                    systemImage: "mappin.and.ellipse"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if !waypoints.isEmpty {
+                    Button("Убрать последнюю") {
+                        _ = waypoints.popLast()
+                        routeCoordinates = []
+                        routeDistanceMeters = 0
+                    }
+                    .font(.footnote)
+                }
             }
             .padding(.horizontal)
 
@@ -136,7 +149,7 @@ struct RoutePlannerView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(startCoordinate == nil && finishCoordinate == nil)
+                .disabled(waypoints.isEmpty)
 
                 Button {
                     Task { await calculateRoute() }
@@ -150,7 +163,7 @@ struct RoutePlannerView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(startCoordinate == nil || finishCoordinate == nil || isCalculating)
+                .disabled(waypoints.count < 2 || isCalculating)
             }
             .padding(.horizontal)
 
@@ -215,48 +228,26 @@ struct RoutePlannerView: View {
     }
 
     private var mapInstruction: String {
-        if startCoordinate == nil {
+        if waypoints.isEmpty {
             return "Нажми на карту, чтобы выбрать старт"
         }
-        if finishCoordinate == nil {
-            return "Теперь выбери точку финиша"
+        if waypoints.count == 1 {
+            return "Выбери финиш или добавь промежуточные точки"
         }
         if routeCoordinates.isEmpty {
-            return "Нажми «Построить», чтобы проложить путь"
+            return "Добавляй точки по пути или нажми «Построить»"
         }
         return "Маршрут построен — его можно сохранить"
     }
 
-    private func pointStatus(title: String, isSelected: Bool, color: Color) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? color : .secondary)
-            Text(title)
-                .font(.subheadline.weight(.medium))
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-    }
-
     private func addMapPoint(_ coordinate: CLLocationCoordinate2D) {
+        waypoints.append(coordinate)
         routeCoordinates = []
         routeDistanceMeters = 0
-
-        if startCoordinate == nil {
-            startCoordinate = coordinate
-        } else if finishCoordinate == nil {
-            finishCoordinate = coordinate
-        } else {
-            startCoordinate = coordinate
-            finishCoordinate = nil
-        }
     }
 
     private func resetRoute() {
-        startCoordinate = nil
-        finishCoordinate = nil
+        waypoints = []
         routeCoordinates = []
         routeDistanceMeters = 0
         isCalculating = false
@@ -264,43 +255,75 @@ struct RoutePlannerView: View {
 
     @MainActor
     private func calculateRoute() async {
-        guard let startCoordinate, let finishCoordinate else { return }
+        guard waypoints.count >= 2 else { return }
 
         isCalculating = true
         errorMessage = nil
-
-        let request = MKDirections.Request()
-        request.source = MKMapItem(placemark: MKPlacemark(coordinate: startCoordinate))
-        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: finishCoordinate))
-        request.transportType = .walking
-        request.requestsAlternateRoutes = true
+        var combinedCoordinates: [CLLocationCoordinate2D] = []
+        var combinedDistance = 0.0
 
         do {
-            let response = try await MKDirections(request: request).calculate()
-            guard let route = response.routes.min(by: { $0.expectedTravelTime < $1.expectedTravelTime }) else {
-                errorMessage = "Для выбранных точек не удалось найти пешеходный маршрут."
-                isCalculating = false
-                return
+            // Each selected map point becomes a waypoint; Apple walking directions
+            // are requested for every segment in sequence.
+            for index in 0..<(waypoints.count - 1) {
+                let request = MKDirections.Request()
+                request.source = MKMapItem(
+                    placemark: MKPlacemark(coordinate: waypoints[index])
+                )
+                request.destination = MKMapItem(
+                    placemark: MKPlacemark(coordinate: waypoints[index + 1])
+                )
+                request.transportType = .walking
+                request.requestsAlternateRoutes = true
+
+                let response = try await MKDirections(request: request).calculate()
+                guard let segment = response.routes.min(by: {
+                    $0.expectedTravelTime < $1.expectedTravelTime
+                }) else {
+                    throw RoutePlanningError.noWalkingRoute
+                }
+
+                let polyline = segment.polyline
+                var segmentCoordinates = Array(
+                    repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+                    count: polyline.pointCount
+                )
+                polyline.getCoordinates(
+                    &segmentCoordinates,
+                    range: NSRange(location: 0, length: polyline.pointCount)
+                )
+
+                if !combinedCoordinates.isEmpty, !segmentCoordinates.isEmpty {
+                    segmentCoordinates.removeFirst()
+                }
+                combinedCoordinates.append(contentsOf: segmentCoordinates)
+                combinedDistance += segment.distance
             }
 
-            let polyline = route.polyline
-            var coordinates = Array(
-                repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0),
-                count: polyline.pointCount
-            )
-            polyline.getCoordinates(
-                &coordinates,
-                range: NSRange(location: 0, length: polyline.pointCount)
-            )
+            guard combinedCoordinates.count >= 2 else {
+                throw RoutePlanningError.noWalkingRoute
+            }
 
-            routeCoordinates = coordinates
-            routeDistanceMeters = route.distance
-            cameraPosition = .rect(polyline.boundingMapRect)
+            routeCoordinates = combinedCoordinates
+            routeDistanceMeters = combinedDistance
+            let fullRoute = MKPolyline(
+                coordinates: combinedCoordinates,
+                count: combinedCoordinates.count
+            )
+            cameraPosition = .rect(fullRoute.boundingMapRect)
             isCalculating = false
         } catch {
             errorMessage = error.localizedDescription
             isCalculating = false
         }
+    }
+}
+
+private enum RoutePlanningError: LocalizedError {
+    case noWalkingRoute
+
+    var errorDescription: String? {
+        "Для одного из участков не удалось найти пешеходный маршрут. Попробуй передвинуть точку на ближайшую дорогу или тропу."
     }
 }
 
