@@ -295,6 +295,8 @@ struct ContentView: View {
 
 private struct RunDetailView: View {
     let run: RunRecord
+    @State private var shareURL: URL?
+    @State private var exportError: String?
 
     private var coordinates: [CLLocationCoordinate2D] {
         run.points.map(\.coordinate)
@@ -349,6 +351,42 @@ private struct RunDetailView: View {
         }
         .navigationTitle("Тренировка")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    do {
+                        shareURL = try GPXExporter.export(run)
+                    } catch {
+                        exportError = error.localizedDescription
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Экспортировать маршрут GPX")
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { shareURL != nil },
+                set: { if !$0 { shareURL = nil } }
+            )
+        ) {
+            if let shareURL {
+                ActivityShareSheet(activityItems: [shareURL])
+                    .ignoresSafeArea()
+            }
+        }
+        .alert(
+            "Не удалось экспортировать GPX",
+            isPresented: Binding(
+                get: { exportError != nil },
+                set: { if !$0 { exportError = nil } }
+            )
+        ) {
+            Button("Понятно", role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
+        }
     }
 
     private func detailMetric(_ title: String, _ value: String) -> some View {
