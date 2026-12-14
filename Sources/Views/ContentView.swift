@@ -214,7 +214,8 @@ struct ContentView: View {
                         Text("Личные рекорды")
                             .font(.headline)
 
-                        ForEach(bestDistances, id: \.title) { item in
+                        ForEach(Array(bestDistances.enumerated()), id: \.offset) { entry in
+                            let item = entry.element
                             let best = store.runs
                                 .compactMap { $0.fastestTime(forDistanceMeters: item.meters) }
                                 .min()
