@@ -3,11 +3,17 @@ options:
   bundleIdPrefix: com.runtracker
   deploymentTarget:
     iOS: "17.0"
+packages:
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    exactVersion: 6.10.0
 targets:
   RunTracker:
     type: application
     platform: iOS
     sources: [Sources]
+    dependencies:
+      - package: MapLibre
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app
