@@ -1,0 +1,170 @@
+import SwiftUI
+import MapKit
+import MapLibre
+
+enum OfflineMapStyle {
+    static let url = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+    static func configure() {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 4
+        config.httpAdditionalHeaders = ["User-Agent": "RunTracker/0.4.0 iOS offline maps"]
+        MLNNetworkConfiguration.sharedManager.sessionConfiguration = config
+    }
+}
+
+struct OfflineMapsView: View {
+    @State private var query = ""
+    @State private var results: [MKMapItem] = []
+    @State private var packs: [MLNOfflinePack] = []
+    @State private var busy = false
+    @State private var error: String?
+    @State private var tick = 0
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private let storage = MLNOfflineStorage.shared
+
+    var body: some View {
+        List {
+            Section("Скачать город или район") {
+                HStack {
+                    TextField("Название города или района", text: $query).submitLabel(.search).onSubmit { search() }
+                    Button("Найти") { search() }.disabled(busy || query.isEmpty)
+                }
+                ForEach(Array(results.enumerated()), id: \.offset) { _, item in
+                    Button { download(item) } label: {
+                        VStack(alignment: .leading) {
+                            Text(item.name ?? query)
+                            Text(item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.disabled(busy || packs.contains { $0.state == .active })
+                }
+                if busy { ProgressView() }
+                Text("Одна загрузка за раз. Для больших городов лучше выбрать район. Спутник доступен онлайн.").font(.caption)
+            }
+            Section("Загруженные карты") {
+                if packs.isEmpty { Text("Нет карт").foregroundStyle(.secondary) }
+                ForEach(Array(packs.enumerated()), id: \.offset) { _, pack in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(String(data: pack.context, encoding: .utf8) ?? "Карта").font(.headline)
+                        let p = pack.progress
+                        Text(String(format: "%.1f МБ · %llu тайлов", Double(p.countOfBytesCompleted) / 1_000_000, p.countOfTilesCompleted)).font(.caption)
+                        if pack.state == .complete { Label("Доступна офлайн", systemImage: "checkmark.circle").foregroundStyle(.green) }
+                        else {
+                            ProgressView(value: Double(p.countOfResourcesCompleted), total: max(1, Double(p.countOfResourcesExpected), Double(p.countOfResourcesCompleted)))
+                            HStack {
+                                Button(pack.state == .active ? "Пауза" : "Продолжить") {
+                                    if pack.state == .active { pack.suspend() }
+                                    else if !packs.contains(where: { $0.state == .active }) && p.countOfTilesCompleted < 2900 && p.countOfBytesCompleted < 45_000_000 { pack.resume() }
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                        HStack {
+                            Button("Обновить") {
+                                guard !packs.contains(where: { $0.state == .active }) else { return }
+                                let region = pack.region
+                                let context = pack.context
+                                storage.removePack(pack) { _ in
+                                    storage.addPack(for: region, withContext: context) { newPack, _ in newPack?.resume() }
+                                }
+                            }.buttonStyle(.borderless)
+                            Spacer()
+                            Button("Удалить", role: .destructive) {
+                                pack.suspend()
+                                storage.removePack(pack) { _ in refresh() }
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            Section { Text("© OpenStreetMap contributors · OpenFreeMap").font(.caption) }
+        }
+        .navigationTitle("Офлайн-карты")
+        .onAppear { refresh() }
+        .onReceive(timer) { _ in
+            refresh()
+            for pack in packs where pack.state == .active {
+                if pack.progress.countOfTilesCompleted >= 2900 || pack.progress.countOfBytesCompleted >= 45_000_000 {
+                    pack.suspend()
+                    error = "Достигнут лимит загрузки. Выбери меньший район."
+                }
+            }
+            tick += 1
+        }
+        .alert("Офлайн-карты", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func refresh() { packs = storage.packs ?? [] }
+
+    private func search() {
+        busy = true
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.resultTypes = .address
+        Task { @MainActor in
+            defer { busy = false }
+            do { results = try await MKLocalSearch(request: request).start().mapItems }
+            catch { self.error = "Не удалось найти населённый пункт. Проверь интернет." }
+        }
+    }
+
+    private func download(_ item: MKMapItem) {
+        guard !busy, !packs.contains(where: { $0.state == .active }) else { return }
+        let center = item.placemark.coordinate
+        // CLPlacemark's region is a geocoding estimate, not an administrative boundary.
+        let radius = min(15000, max(3000, (item.placemark.region as? CLCircularRegion)?.radius ?? 7000))
+        let area = MKCoordinateRegion(center: center, latitudinalMeters: radius * 2, longitudinalMeters: radius * 2)
+        let sw = CLLocationCoordinate2D(latitude: center.latitude - area.span.latitudeDelta / 2, longitude: center.longitude - area.span.longitudeDelta / 2)
+        let ne = CLLocationCoordinate2D(latitude: center.latitude + area.span.latitudeDelta / 2, longitude: center.longitude + area.span.longitudeDelta / 2)
+        let bounds = MLNCoordinateBounds(sw: sw, ne: ne)
+        let region = MLNTilePyramidOfflineRegion(styleURL: OfflineMapStyle.url, bounds: bounds, fromZoomLevel: 10, toZoomLevel: 15)
+        busy = true
+        storage.addPack(for: region, withContext: Data((item.name ?? query).utf8)) { pack, err in
+            DispatchQueue.main.async {
+                busy = false
+                if let err { error = err.localizedDescription }
+                else { pack?.resume(); refresh() }
+            }
+        }
+    }
+}
+
+struct OfflineRunMap: UIViewRepresentable {
+    var coordinates: [CLLocationCoordinate2D]
+    var planned: [CLLocationCoordinate2D]
+    var location: CLLocationCoordinate2D?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> MLNMapView {
+        let map = MLNMapView(frame: .zero, styleURL: OfflineMapStyle.url)
+        map.delegate = context.coordinator
+        if let location { map.setCenter(location, zoomLevel: 14, animated: false) }
+        return map
+    }
+    func updateUIView(_ map: MLNMapView, context: Context) {
+        let c = context.coordinator
+        if !c.centered, let location { map.setCenter(location, zoomLevel: 14, animated: false); c.centered = true }
+        if let annotations = map.annotations { map.removeAnnotations(annotations) }
+        if planned.count > 1 {
+            let line = MLNPolyline(coordinates: planned, count: UInt(planned.count))
+            line.title = "planned"
+            map.addAnnotation(line)
+        }
+        if coordinates.count > 1 {
+            let line = MLNPolyline(coordinates: coordinates, count: UInt(coordinates.count))
+            map.addAnnotation(line)
+        }
+        if let location {
+            let marker = MLNPointAnnotation()
+            marker.coordinate = location
+            map.addAnnotation(marker)
+        }
+    }
+    final class Coordinator: NSObject, MLNMapViewDelegate {
+        var centered = false
+        func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
+            annotation.title == "planned" ? .gray : UIColor(red: 0.55, green: 0.78, blue: 0.1, alpha: 1)
+        }
+        func mapView(_ mapView: MLNMapView, lineWidthForPolylineAnnotation annotation: MLNPolyline) -> CGFloat { 5 }
+    }
+}
