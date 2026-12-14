@@ -5,7 +5,12 @@ struct ContentView: View {
     @StateObject private var tracker = LocationTrackingManager()
     @StateObject private var store = RunStore()
     @StateObject private var routeStore = PlannedRouteStore()
+    @StateObject private var locationService = SharedLocationService()
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
+    @State private var runMapPosition = MapCameraPosition.userLocation(
+        followsHeading: false,
+        fallback: .automatic
+    )
     @State private var selectedTab = 0
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -18,7 +23,7 @@ struct ContentView: View {
                 }
                 .tag(0)
 
-            RoutePlannerView(store: routeStore)
+            RoutePlannerView(store: routeStore, locationService: locationService)
                 .tabItem {
                     Label("Маршруты", systemImage: "map")
                 }
@@ -37,16 +42,24 @@ struct ContentView: View {
                 .tag(3)
         }
         .tint(.blue)
+        .onAppear {
+            locationService.start()
+        }
         .onReceive(clock) { _ in
             tracker.refreshElapsed()
         }
         .alert("Сообщение", isPresented: Binding(
-            get: { tracker.errorMessage != nil },
-            set: { if !$0 { tracker.errorMessage = nil } }
+            get: { tracker.errorMessage != nil || locationService.errorMessage != nil },
+            set: {
+                if !$0 {
+                    tracker.errorMessage = nil
+                    locationService.errorMessage = nil
+                }
+            }
         )) {
             Button("Понятно", role: .cancel) { tracker.errorMessage = nil }
         } message: {
-            Text(tracker.errorMessage ?? "")
+            Text(tracker.errorMessage ?? locationService.errorMessage ?? "")
         }
     }
 
@@ -54,13 +67,32 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    Map(position: .constant(.automatic)) {
+                    Map(position: $runMapPosition) {
+                        if let userCoordinate = locationService.coordinate {
+                            Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                                UserLocationMapDot()
+                            }
+                        }
+
                         if tracker.routeCoordinates.count > 1 {
                             MapPolyline(coordinates: tracker.routeCoordinates)
-                                .stroke(.blue, lineWidth: 5)
+                                .stroke(.black.opacity(0.55), lineWidth: 10)
+                            MapPolyline(coordinates: tracker.routeCoordinates)
+                                .stroke(.cyan, lineWidth: 5)
+                        }
+
+                        ForEach(RouteGeometry.kilometerMarkers(for: tracker.routeCoordinates)) { marker in
+                            Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
+                                KilometerMapBadge(kilometer: marker.kilometer)
+                            }
                         }
                     }
                     .mapStyle(satelliteMapEnabled ? .imagery : .standard)
+                    .mapControls {
+                        MapUserLocationButton()
+                        MapCompass()
+                        MapScaleView()
+                    }
                     .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .overlay(alignment: .topTrailing) {
@@ -169,7 +201,7 @@ struct ContentView: View {
                     List {
                         ForEach(store.runs) { run in
                             NavigationLink {
-                                RunDetailView(run: run)
+                                RunDetailView(run: run, locationService: locationService)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(run.startedAt.formatted(date: .abbreviated, time: .shortened))
@@ -308,7 +340,9 @@ struct ContentView: View {
 
 private struct RunDetailView: View {
     let run: RunRecord
+    @ObservedObject var locationService: SharedLocationService
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
+    @State private var cameraPosition = MapCameraPosition.automatic
     @State private var shareURL: URL?
     @State private var exportError: String?
 
@@ -319,13 +353,43 @@ private struct RunDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                Map {
+                Map(position: $cameraPosition) {
+                    if let userCoordinate = locationService.coordinate {
+                        Annotation("Моё местоположение", coordinate: userCoordinate, anchor: .center) {
+                            UserLocationMapDot()
+                        }
+                    }
+
                     if coordinates.count > 1 {
                         MapPolyline(coordinates: coordinates)
-                            .stroke(.blue, lineWidth: 5)
+                            .stroke(.black.opacity(0.55), lineWidth: 10)
+                        MapPolyline(coordinates: coordinates)
+                            .stroke(.cyan, lineWidth: 5)
+                    }
+
+                    if let first = coordinates.first {
+                        Annotation("Старт", coordinate: first, anchor: .center) {
+                            RouteEndpointMapDot(label: "S", color: .green)
+                        }
+                    }
+                    if let last = coordinates.last, coordinates.count > 1 {
+                        Annotation("Финиш", coordinate: last, anchor: .center) {
+                            RouteEndpointMapDot(label: "F", color: .red)
+                        }
+                    }
+
+                    ForEach(run.kilometerMarkers) { marker in
+                        Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
+                            KilometerMapBadge(kilometer: marker.kilometer)
+                        }
                     }
                 }
                 .mapStyle(satelliteMapEnabled ? .imagery : .standard)
+                .mapControls {
+                    MapUserLocationButton()
+                    MapCompass()
+                    MapScaleView()
+                }
                 .frame(height: 300)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay(alignment: .topTrailing) {
@@ -340,6 +404,24 @@ private struct RunDetailView: View {
                 HStack {
                     detailMetric("Средний темп", "\(ContentView.paceString(run.averagePaceSecondsPerKilometer)) мин/км")
                     detailMetric("Точек GPS", "\(run.points.count)")
+                }
+
+                NavigationLink {
+                    RunPlaybackView(run: run, locationService: locationService)
+                } label: {
+                    Label("Воспроизвести пробежку", systemImage: "play.rectangle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!run.hasPlaybackData)
+
+                if !run.hasPlaybackData {
+                    Text("Воспроизведение будет доступно для тренировок, записанных в этой версии приложения.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if !run.kilometerSplits.isEmpty {
@@ -370,6 +452,12 @@ private struct RunDetailView: View {
         }
         .navigationTitle("Тренировка")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if coordinates.count > 1 {
+                let polyline = MKPolyline(coordinates: coordinates, count: coordinates.count)
+                cameraPosition = .rect(polyline.boundingMapRect)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
