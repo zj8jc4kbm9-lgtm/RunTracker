@@ -16,7 +16,7 @@ struct RunPlaybackView: View {
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var playbackDuration: Double {
-        max(run.duration, run.points.last?.elapsedSeconds ?? 0, 0.1)
+        max(0.1, max(run.duration, run.points.last?.elapsedSeconds ?? 0))
     }
 
     private var sample: RunPlaybackSample? {
