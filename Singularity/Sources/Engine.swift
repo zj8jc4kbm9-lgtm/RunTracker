@@ -85,6 +85,8 @@ struct CosmosSave:Codable {
     var taps:Int = 0
     var last:Date = Date()
     var auto:Bool = false
+    var expeditionFinish:Date? = nil
+    var expeditionZone:Int = 0
     var policy:Int = 0
     var artifacts:[Int:Int] = [:]
     var selectedArtifact:Int = -1
@@ -106,8 +108,8 @@ let artifactNames = ["Печать массы","Ядро света","Крист
     @Published var boostUntil=Date.distantPast
     @Published var boostResource = -1
     @Published var boostMultiplier=1.0
-    @Published var expeditionEnd:Date?
-    @Published var expeditionRegion=0
+    var expeditionEnd:Date? { s.expeditionFinish }
+    var expeditionRegion:Int { s.expeditionZone }
     private var lastTick=Date()
     private var lastSave=Date()
     private var nextEvent=Date().addingTimeInterval(60)
@@ -128,7 +130,7 @@ let artifactNames = ["Печать массы","Ядро света","Крист
         return max(0,min(1,(s.lifetime-stageThresholds[s.stage])/(nextStage-stageThresholds[s.stage])))
     }
     var canEvolve:Bool { guard let n=nextStage else{return false};return s.lifetime>=n && stageGate }
-    var stageGate:Bool { s.stage==0 || nodeCount>=s.stage*3 }
+    var stageGate:Bool { s.stage<2 || nodeCount>=s.stage*3 }
     func branchLevel(_ b:Int)->Int { s.research.filter{$0/16==b}.count }
     func level(_ r:Int,_ g:Int)->Int { s.buildings[r*8+g,default:0] }
     var global:Double {
@@ -171,7 +173,7 @@ let artifactNames = ["Печать массы","Ядро света","Крист
         }
     }
     func canResearch(_ n:ResearchNode)->Bool {
-        s.stage>=n.requiredStage && !s.research.contains(n.id) && n.requires.allSatisfy{s.research.contains($0)} && s.r[2]>=n.cost && s.r[n.secondary]>=n.secondaryCost
+        s.stage>=n.requiredStage && !s.research.contains(n.id) && n.requires.allSatisfy{s.research.contains($0)} && s.r[2]>=n.cost+(n.secondary==2 ? n.secondaryCost : 0) && s.r[n.secondary]>=n.secondaryCost
     }
     func study(_ n:ResearchNode) {
         guard canResearch(n) else{return}
@@ -204,7 +206,7 @@ let artifactNames = ["Печать массы","Ядро света","Крист
             nextEvent=now.addingTimeInterval(Double.random(in:90...150))
         }
         if let end=expeditionEnd,now>=end {
-            expeditionEnd=nil
+            s.expeditionFinish=nil
             let available=(0..<discoveries.count).filter{!s.discoveries.contains($0) && $0<=expeditionRegion*6+5}
             if let found=available.randomElement() { s.discoveries.insert(found);notice="Экспедиция: "+discoveries[found] }
             else { gain(2,max(5,rate(2)*90)) }
@@ -227,8 +229,8 @@ let artifactNames = ["Печать массы","Ядро света","Крист
         guard expeditionEnd==nil && s.stage>=region*2+2 else{return}
         let cost=pow(10,Double(region+2))
         guard s.r[1]>=cost else{return}
-        s.r[1]-=cost;expeditionRegion=region
-        expeditionEnd=Date().addingTimeInterval(Double(45+region*45))
+        s.r[1]-=cost;s.expeditionZone=region
+        s.expeditionFinish=Date().addingTimeInterval(Double(45+region*45))
         notice="Зонд отправлен"
     }
     func missionValue(_ m:Mission)->Double {
@@ -241,28 +243,29 @@ let artifactNames = ["Печать массы","Ядро света","Крист
     }
     func claim(_ m:Mission) { guard !s.missions.contains(m.id) && missionValue(m)>=m.target else{return};s.missions.insert(m.id);gain(2,m.reward);notice="Задание выполнено" }
     var collapseReward:Double { s.stage>=6 ? floor(pow(max(1,s.lifetime/1e8),0.28)) : 0 }
-    var universeReward:Double { s.stage>=10 && s.darkMatter>=100 ? floor(sqrt(s.darkMatter/100)) : 0 }
+    var universeReward:Double { s.stage>=10 && s.darkMatter+collapseReward>=100 ? floor(sqrt((s.darkMatter+collapseReward)/100)) : 0 }
     func collapse() {
         guard collapseReward>0 else{return}
         let old=s, reward=collapseReward
         s=CosmosSave()
         s.prestige=old.prestige+1;s.darkMatter=old.darkMatter+reward;s.permanent=old.permanent
         s.universes=old.universes;s.entropy=old.entropy;s.discoveries=old.discoveries;s.artifacts=old.artifacts;s.selectedArtifact=old.selectedArtifact
-        event=nil;expeditionEnd=nil;boostUntil = .distantPast;notice="Коллапс завершён";save()
+        gain(0,1000*Double(s.permanent[4,default:0]));gain(2,100*Double(s.permanent[5,default:0]))
+        event=nil;s.expeditionFinish=nil;boostUntil = .distantPast;notice="Коллапс завершён";save()
     }
     func permanentCost(_ id:Int)->Double { ceil([1,2,2,3,5,8][id]*pow(1.8,Double(s.permanent[id,default:0]))) }
     func buyPermanent(_ id:Int) {
         let c=permanentCost(id);guard s.darkMatter>=c else{return}
         s.darkMatter-=c;s.permanent[id,default:0]+=1
-        if id==4 {s.r[0]+=1000*Double(s.permanent[id,default:0])}
-        if id==5 {s.r[2]+=100*Double(s.permanent[id,default:0])}
+        if id==4 {gain(0,1000)}
+        if id==5 {gain(2,100)}
         save()
     }
     func newUniverse() {
         guard universeReward>0 else{return}
         let reward=universeReward,old=s
         s=CosmosSave();s.universes=old.universes+1;s.entropy=old.entropy+reward;s.discoveries=old.discoveries;s.artifacts=old.artifacts
-        s.permanent[0]=Int(s.entropy);event=nil;expeditionEnd=nil;boostUntil = .distantPast;notice="Рождена новая вселенная";save()
+        s.permanent[0]=Int(s.entropy);event=nil;s.expeditionFinish=nil;boostUntil = .distantPast;notice="Рождена новая вселенная";save()
     }
     func save() { s.last=Date();lastSave=s.last;if let blob=try? JSONEncoder().encode(s){UserDefaults.standard.set(blob,forKey:key)} }
 }
