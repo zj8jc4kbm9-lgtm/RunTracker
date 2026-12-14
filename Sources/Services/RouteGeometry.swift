@@ -18,6 +18,35 @@ enum RouteGeometry {
         }
     }
 
+    static func kilometerMarkers(for points: [RoutePoint]) -> [KilometerMarker] {
+        guard points.count > 1 else { return [] }
+        var markers: [KilometerMarker] = []
+        var cumulativeDistance = 0.0
+        var nextMarkerDistance = 1_000.0
+
+        for index in 1..<points.count {
+            let segmentDistance = max(0, points[index].distanceFromPreviousMeters ?? 0)
+            guard segmentDistance > 0 else { continue }
+
+            while nextMarkerDistance <= cumulativeDistance + segmentDistance {
+                let fraction = (nextMarkerDistance - cumulativeDistance) / segmentDistance
+                markers.append(
+                    KilometerMarker(
+                        kilometer: markers.count + 1,
+                        coordinate: interpolate(
+                            points[index - 1].coordinate,
+                            points[index].coordinate,
+                            fraction: fraction
+                        )
+                    )
+                )
+                nextMarkerDistance += 1_000
+            }
+            cumulativeDistance += segmentDistance
+        }
+        return markers
+    }
+
     static func kilometerMarkers(
         for coordinates: [CLLocationCoordinate2D]
     ) -> [KilometerMarker] {
