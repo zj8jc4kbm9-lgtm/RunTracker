@@ -12,6 +12,7 @@ struct ContentView: View {
         followsHeading: false,
         fallback: .automatic
     )
+    @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
     @State private var selectedTab = 0
     @State private var selectedRouteID: UUID?
     @State private var period = 0
@@ -78,6 +79,8 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
+                        .tint(.green)
                     if !tracker.isTracking {
                         Picker("Маршрут", selection: $selectedRouteID) {
                             Text("Без маршрута").tag(UUID?.none)
