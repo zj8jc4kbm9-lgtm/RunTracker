@@ -8,6 +8,8 @@ struct ContentView: View {
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
+    @AppStorage("offlineRunMap") private var offlineRunMap = true
+    @State private var showOfflineMaps = false
     @State private var runMapPosition = MapCameraPosition.userLocation(
         followsHeading: false,
         fallback: .automatic
@@ -89,6 +91,15 @@ struct ContentView: View {
                             }
                         }.pickerStyle(.menu)
                     }
+                    HStack {
+                        Button { showOfflineMaps = true } label: { Label("Офлайн-карты", systemImage: "square.and.arrow.down") }
+                        Spacer()
+                        Toggle("Офлайн", isOn: $offlineRunMap).fixedSize()
+                    }.font(.subheadline)
+                    if offlineRunMap {
+                        OfflineRunMap(coordinates: tracker.routeCoordinates, planned: selectedRoute?.coordinates.map(\.coordinate) ?? [], location: locationService.coordinate)
+                            .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 18))
+                    } else {
                     Map(position: $runMapPosition) {
                         if let route = selectedRoute {
                             MapPolyline(coordinates: route.coordinates.map(\.coordinate))
@@ -134,6 +145,7 @@ struct ContentView: View {
                     }
 
 
+                    }
                     if tracker.isRecoveredSession {
                         Label(
                             "Найдена незавершённая тренировка. Запись восстановлена и поставлена на паузу.",
@@ -219,6 +231,7 @@ struct ContentView: View {
                 .padding()
             }
             .navigationTitle("Пробежка")
+            .sheet(isPresented: $showOfflineMaps) { NavigationStack { OfflineMapsView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showOfflineMaps = false } } } } }
         }
     }
 
