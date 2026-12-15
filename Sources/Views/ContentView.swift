@@ -25,6 +25,7 @@ struct ContentView: View {
     @State private var confirmFinish = false
     @AppStorage("targetPaceSeconds") private var targetPace = 0
     @State private var showPaceSettings = false
+    @State private var intervalPlan = IntervalPlan.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -137,6 +138,7 @@ struct ContentView: View {
                 VStack(spacing: 18) {
                     sessionHero
                     paceCoach
+                    IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
                     Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
                         .tint(.green)
                     if !tracker.isTracking {
@@ -348,6 +350,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     TrainingInsights(runs: store.runs)
+                    RunBackupView(store: store)
                     Picker("Период", selection: $period) {
                         Text("Неделя").tag(0)
                         Text("Месяц").tag(1)
