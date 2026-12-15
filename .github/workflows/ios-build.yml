@@ -2,7 +2,7 @@ name: iOS build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, runtracker-pow]
 jobs:
   build:
     runs-on: macos-15
