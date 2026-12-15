@@ -1,0 +1,27 @@
+name: Basket Champs iOS
+on:
+  push:
+    branches: [basket-champs]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Basket
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned game
+        run: xcodebuild -project Basket.xcodeproj -scheme Basket -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/BasketBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/BasketBuild/Build/Products/Release-iphoneos/Basket.app" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload BasketChamps-1.0.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BasketChamps-IPA
+          path: Basket/BasketChamps-1.0.ipa
+          retention-days: 14
