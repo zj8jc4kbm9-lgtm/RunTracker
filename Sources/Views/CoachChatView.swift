@@ -1,8 +1,7 @@
 import SwiftUI
-import LocalLLMClient
-import LocalLLMClientLlama
 
 struct CoachChatView: View {
+    @ObservedObject var ai: CoachAIManager
     let runs: [RunRecord]
     let settings: CoachSettings
     let tracking: Bool
@@ -11,61 +10,79 @@ struct CoachChatView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var job: Task<Void, Never>?
-    @State private var consent = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Локальный ИИ", systemImage: "sparkles").font(.headline)
-            Text("Qwen 2.5 · 1.5B · Работает на устройстве. При первом запуске потребуется загрузка модели (около 1 ГБ).")
+            Label("Локальный ИИ-тренер", systemImage: "sparkles").font(.headline)
+            Text("Задавай вопросы о подготовке. Модель учитывает твои цели и последние пробежки.")
                 .font(.caption).foregroundStyle(.secondary)
-            if !consent {
-                Button("Разрешить загрузку модели") { consent = true }
-                    .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-            } else {
-                TextField("Задай вопрос о тренировках", text: $question, axis: .vertical)
-                    .lineLimit(2...5).textFieldStyle(.roundedBorder).disabled(busy || tracking)
-                HStack {
-                    Button("Спросить") { ask() }
-                        .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-                        .disabled(busy || tracking || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if busy { ProgressView(); Button("Отмена") { job?.cancel() } }
+            TextField("Например: почему на этой неделе меньше километров?", text: $question, axis: .vertical)
+                .lineLimit(2...5).textFieldStyle(.roundedBorder).disabled(busy || tracking)
+            HStack {
+                Button {
+                    ask()
+                } label: {
+                    Label("Спросить тренера", systemImage: "paperplane.fill")
                 }
-                if tracking { Text("ИИ отключён во время записи пробежки.").font(.caption).foregroundStyle(.secondary) }
-                if !answer.isEmpty { Text(answer).font(.body).textSelection(.enabled) }
-                if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
+                .disabled(busy || tracking || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if busy {
+                    ProgressView()
+                    Button("Отмена") { job?.cancel() }
+                }
             }
-            Text("Модель может ошибаться. Она не изменяет план и не диагностирует травмы.").font(.caption2).foregroundStyle(.secondary)
-        }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+            if tracking {
+                Text("Общение с ИИ приостанавливается во время записи пробежки.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !answer.isEmpty {
+                Text(answer).font(.body).textSelection(.enabled)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            Text("ИИ может ошибаться. Он не ставит диагнозы и не заменяет медицинскую оценку.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
         .onChange(of: tracking) { _, value in if value { job?.cancel() } }
         .onDisappear { job?.cancel() }
     }
+
     private func ask() {
         guard !busy, !tracking else { return }
-        busy = true; error = nil; answer = ""
+        busy = true
+        error = nil
+        answer = ""
         let query = String(question.prefix(1000))
         let engine = CoachEngine(settings: settings, runs: runs)
-        let recent = runs.prefix(5).map { String(format: "%.1f км, %.0f мин", $0.distanceKilometers, $0.duration / 60) }.joined(separator: "; ")
+        let recent = runs.sorted { $0.startedAt > $1.startedAt }.prefix(8).map {
+            String(format: "%.1f км, %.0f мин", $0.distanceKilometers, $0.duration / 60)
+        }.joined(separator: "; ")
         let prompt = """
-        Ты помощник по любительскому бегу. Отвечай кратко на русском. Не ставь диагнозы, не назначай лекарства, не обещай готовность к дистанции. При боли советуй прекратить нагрузку и оценить состояние. Не изменяй тренировочный план. Если данных мало, скажи об этом.
-        Цель: \(settings.distance) км, срок \(settings.weeks) недель. База: \(engine.baseline) км/нед. Длинная недавняя: \(engine.longest) км. Усталость: \(settings.tired). Боль: \(settings.pain). Последние тренировки: \(recent).
-        Вопрос: \(query)
+        Контекст пользователя RunTracker:
+        Целевая дистанция: \(settings.distance) км.
+        Срок подготовки: \(settings.weeks) недель.
+        Средний недельный объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км.
+        Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
+        Дни бега: \(settings.weekdays.sorted()).
+        Повышенная усталость: \(settings.tired).
+        Новая или усиливающаяся боль: \(settings.pain).
+        Последние тренировки: \(recent.isEmpty ? "нет данных" : recent).
+        
+        Вопрос пользователя: \(query)
+        Ответь по-русски, кратко и предметно. Отделяй данные от предположений. Не ставь диагнозы, не назначай лекарства и не обещай готовность к старту. При боли не советуй тренироваться через неё.
         """
         job = Task { @MainActor in
             defer { busy = false; job = nil }
             do {
-                let model = LLMSession.DownloadModel.llama(
-                    id: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-                    model: "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-                )
-                let session = LLMSession(model: model)
-                for try await fragment in session.streamResponse(to: prompt) {
-                    try Task.checkCancellation()
-                    answer += fragment
-                    if answer.count > 6000 { break }
-                }
+                answer = try await ai.respond(to: prompt)
             } catch is CancellationError {
-                error = "Генерация остановлена."
+                error = "Запрос отменён."
             } catch {
-                self.error = "Не удалось запустить модель: \(error.localizedDescription)"
+                self.error = error.localizedDescription
             }
         }
     }
