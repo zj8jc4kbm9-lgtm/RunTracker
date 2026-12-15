@@ -1,88 +1,295 @@
 import SwiftUI
 
+struct CoachChatMessage: Identifiable {
+    enum Role: String {
+        case user
+        case assistant
+    }
+
+    let id = UUID()
+    let role: Role
+    let text: String
+}
+
 struct CoachChatView: View {
     @ObservedObject var ai: CoachAIManager
     let runs: [RunRecord]
     let settings: CoachSettings
+    let plan: [CoachWorkout]
     let planWeeks: Int?
+    let planRationale: String?
     let tracking: Bool
+    @Binding var messages: [CoachChatMessage]
+
     @State private var question = ""
-    @State private var answer = ""
     @State private var busy = false
     @State private var error: String?
     @State private var job: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Локальный ИИ-тренер", systemImage: "sparkles").font(.headline)
-            Text("Задавай вопросы о подготовке. Модель учитывает твои цели и последние пробежки.")
-                .font(.caption).foregroundStyle(.secondary)
-            TextField("Например: почему на этой неделе меньше километров?", text: $question, axis: .vertical)
-                .lineLimit(2...5).textFieldStyle(.roundedBorder).disabled(busy || tracking || ai.isGeneratingPlan)
-            HStack {
-                Button {
-                    ask()
-                } label: {
-                    Label("Спросить тренера", systemImage: "paperplane.fill")
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Диалог с тренером")
+                        .font(.headline)
+                    Text("Vento Coach · локальная модель")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-                .disabled(busy || tracking || ai.isGeneratingPlan || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if busy {
-                    ProgressView()
-                    Button("Отмена") { job?.cancel() }
+                Spacer()
+                if !messages.isEmpty {
+                    Button("Очистить") {
+                        messages.removeAll()
+                        ai.resetConversation()
+                        error = nil
+                    }
+                    .font(.caption.weight(.medium))
+                    .disabled(busy)
                 }
             }
-            if tracking || ai.isGeneratingPlan {
-                Text(tracking ? "Общение с ИИ приостанавливается во время записи пробежки." : "Тренер занят составлением плана.")
-                    .font(.caption).foregroundStyle(.secondary)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if messages.isEmpty {
+                            welcomeMessage
+                                .id("welcome")
+                        }
+
+                        ForEach(messages) { message in
+                            messageBubble(message)
+                                .id(message.id)
+                        }
+
+                        if busy {
+                            typingIndicator
+                                .id("typing")
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(minHeight: 190, maxHeight: 420)
+                .onChange(of: messages.count) { _, _ in
+                    if let last = messages.last {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: busy) { _, value in
+                    if value {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("typing", anchor: .bottom)
+                        }
+                    }
+                }
             }
-            if !answer.isEmpty {
-                Text(answer).font(.body).textSelection(.enabled)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+
+            if messages.isEmpty && !busy {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("С чего начнём?")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    suggestionButton("Оцени мою текущую беговую форму", prompt: "Оцени мою текущую беговую форму по истории последних пробежек. Объясни, на какие данные опираешься и чего пока не хватает.")
+                    suggestionButton("Как распределить нагрузку?", prompt: "Посмотри на мою историю пробежек и объясни, как разумно распределять нагрузку и восстановление.")
+                    suggestionButton("Разбери мой план", prompt: "Разбери мой текущий тренировочный план. Объясни логику распределения тренировок и укажи, на что обратить внимание.")
+                        .disabled(plan.isEmpty)
+                }
             }
+
             if let error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
-            Text("ИИ может ошибаться. Он не ставит диагнозы и не заменяет медицинскую оценку.")
-                .font(.caption2).foregroundStyle(.secondary)
+
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Напиши тренеру…", text: $question, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(busy || tracking || ai.isGeneratingPlan)
+                    .onSubmit { send() }
+
+                Button {
+                    send()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 42, height: 42)
+                        .background(Color.runAccent, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(
+                    busy ||
+                    tracking ||
+                    ai.isGeneratingPlan ||
+                    question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                .accessibilityLabel("Отправить сообщение")
+            }
+
+            if tracking || ai.isGeneratingPlan {
+                Text(tracking ? "Чат временно недоступен во время записи тренировки." : "Тренер занят составлением плана.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("Тренер учитывает контекст диалога и данные пробежек. ИИ может ошибаться, не ставит диагнозы и не заменяет медицинскую оценку.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
-        .padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
-        .onChange(of: tracking) { _, value in if value { job?.cancel() } }
-        .onDisappear { job?.cancel() }
+        .padding(16)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+        .onChange(of: tracking) { _, value in
+            if value { job?.cancel() }
+        }
+        .onDisappear {
+            job?.cancel()
+        }
     }
 
-    private func ask() {
-        guard !busy, !tracking else { return }
-        busy = true
+    private var welcomeMessage: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(Color.runAccent)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Привет! Я Vento Coach.")
+                    .font(.subheadline.weight(.semibold))
+                Text("Можем обсудить твои пробежки, темп, восстановление, нагрузку или подготовку к конкретной дистанции. Я буду учитывать доступную историю тренировок и контекст нашего разговора, а не отвечать на каждый вопрос отдельно от предыдущих.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var typingIndicator: some View {
+        HStack(spacing: 9) {
+            ProgressView()
+                .tint(Color.runAccent)
+            Text("Тренер обдумывает ответ…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func messageBubble(_ message: CoachChatMessage) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if message.role == .assistant {
+                Image(systemName: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(Color.runAccent)
+                    .padding(.bottom, 8)
+
+                Text(.init(message.text))
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+
+                Spacer(minLength: 24)
+            } else {
+                Spacer(minLength: 24)
+
+                Text(message.text)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.runAccent.opacity(0.18), in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
+    }
+
+    private func suggestionButton(_ title: String, prompt: String) -> some View {
+        Button {
+            send(prompt)
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || tracking || ai.isGeneratingPlan)
+    }
+
+    private func send(_ suppliedText: String? = nil) {
+        guard !busy, !tracking, !ai.isGeneratingPlan else { return }
+
+        let rawQuestion = suppliedText ?? question
+        let query = String(rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
+        guard !query.isEmpty else { return }
+
+        question = ""
         error = nil
-        answer = ""
-        let query = String(question.prefix(1000))
+        messages.append(CoachChatMessage(role: .user, text: query))
+        busy = true
+
         let engine = CoachEngine(settings: settings, runs: runs)
-        let durationContext = planWeeks.map { "ИИ рекомендовал срок подготовки: \($0) недель." }
-            ?? settings.raceDate.map { "Дата целевого старта: \($0.formatted(date: .numeric, time: .omitted))." }
-            ?? "Срок подготовки ещё не рассчитан; ИИ должен определить его по истории и цели."
-        let recent = runs.sorted { $0.startedAt > $1.startedAt }.prefix(8).map {
-            String(format: "%.1f км, %.0f мин", $0.distanceKilometers, $0.duration / 60)
-        }.joined(separator: "; ")
+        let durationContext: String
+        if let planWeeks {
+            durationContext = "ИИ рекомендовал срок подготовки: \(planWeeks) недель. Обоснование: \(planRationale ?? "не указано")."
+        } else if let raceDate = settings.raceDate {
+            durationContext = "Дата целевого старта: \(raceDate.formatted(date: .numeric, time: .omitted)). План ещё не сгенерирован."
+        } else {
+            durationContext = "Срок подготовки ещё не рассчитан; ИИ должен определить его по истории и цели."
+        }
+
+        let recent = runs.sorted { $0.startedAt > $1.startedAt }.prefix(8).map { run in
+            let pace = run.distanceKilometers > 0 ? run.duration / 60 / run.distanceKilometers : 0
+            return "\(run.startedAt.formatted(date: .abbreviated, time: .omitted)): \(String(format: "%.1f км, %.0f мин, средний темп %.1f мин/км", run.distanceKilometers, run.duration / 60, pace))"
+        }.joined(separator: "\n")
+
+        let upcomingPlan = plan.prefix(8).map { workout in
+            "\(workout.day.formatted(date: .abbreviated, time: .omitted)): \(workout.title), \(String(format: "%.1f км", workout.kilometers)) — \(workout.explanation)"
+        }.joined(separator: "\n")
+
         let prompt = """
-        Контекст пользователя RunTracker:
+        Актуальный контекст спортсмена в RunTracker:
         Целевая дистанция: \(settings.distance) км.
         \(durationContext)
         Средний недельный объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км.
         Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
-        Дни бега: \(settings.weekdays.sorted()).
+        Доступные дни для тренировок: \(settings.weekdays.sorted()) (1 — воскресенье, 2 — понедельник и далее).
         Повышенная усталость: \(settings.tired).
         Новая или усиливающаяся боль: \(settings.pain).
-        Последние тренировки: \(recent.isEmpty ? "нет данных" : recent).
-        
-        Вопрос пользователя: \(query)
-        Ответь по-русски, кратко и предметно. Отделяй данные от предположений. Не ставь диагнозы, не назначай лекарства и не обещай готовность к старту. При боли не советуй тренироваться через неё.
+        Последние пробежки:
+        \(recent.isEmpty ? "Нет сохранённых пробежек." : recent)
+        Ближайшие тренировки из плана:
+        \(upcomingPlan.isEmpty ? "План пока не создан." : upcomingPlan)
+
+        Новое сообщение пользователя:
+        \(query)
+
+        Ответь на новое сообщение с учётом предыдущего диалога. Не пересказывай весь контекст без необходимости.
         """
+
         job = Task { @MainActor in
-            defer { busy = false; job = nil }
+            defer {
+                busy = false
+                job = nil
+            }
+
             do {
-                answer = try await ai.respond(to: prompt)
+                let response = try await ai.respond(to: prompt)
+                messages.append(CoachChatMessage(role: .assistant, text: response))
             } catch is CancellationError {
                 error = "Запрос отменён."
             } catch {
