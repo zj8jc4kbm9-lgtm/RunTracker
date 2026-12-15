@@ -21,6 +21,7 @@ struct ContentView: View {
     @State private var period = 0
     @State private var recordsExpanded = false
     @State private var finishCount = 0
+    @State private var completedRun: RunRecord?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -54,6 +55,9 @@ struct ContentView: View {
         .tint(Color.primary)
         .onAppear {
             locationService.start()
+        }
+        .sheet(item: $completedRun) { run in
+            RunFinishPresentation(run: run) { completedRun = nil; selectedTab = 2 }
         }
         .onReceive(clock) { _ in
             tracker.refreshElapsed()
@@ -142,7 +146,7 @@ struct ContentView: View {
                             } label: {
                                 Image(systemName: "location.fill")
                                     .frame(width: 44, height: 44)
-                                    .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                                    .runGlassCircle()
                             }
                             .accessibilityLabel("Моё местоположение")
                         }.padding(12)
@@ -190,7 +194,7 @@ struct ContentView: View {
                                     Label("Продолжить", systemImage: "play.fill")
                                         .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .modifier(RunGlassButton(prominent: true))
                             } else {
                                 Button {
                                     tracker.pause()
@@ -198,20 +202,20 @@ struct ContentView: View {
                                     Label("Пауза", systemImage: "pause.fill")
                                         .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.bordered)
+                                .modifier(RunGlassButton())
                             }
 
                             Button(role: .destructive) {
                                 if let run = tracker.finish() {
                                     store.add(run)
                                     finishCount += 1
-                                    selectedTab = 2
+                                    completedRun = run
                                 }
                             } label: {
                                 Label("Завершить", systemImage: "stop.fill")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .modifier(RunGlassButton(prominent: true))
                             .tint(.red)
                         }
                     } else {
@@ -223,7 +227,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .modifier(RunGlassButton(prominent: true))
                         .tint(.runAccent)
                         .foregroundStyle(.black)
                         .changeEffect(.shine(duration: 0.8), value: selectedTab, isEnabled: !reduceMotion)
@@ -517,7 +521,7 @@ private struct RunDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                 }
-                .buttonStyle(.borderedProminent)
+                .modifier(RunGlassButton(prominent: true))
                 .disabled(!run.hasPlaybackData)
 
                 if !run.hasPlaybackData {
