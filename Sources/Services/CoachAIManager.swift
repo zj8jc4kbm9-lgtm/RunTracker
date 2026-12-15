@@ -364,7 +364,8 @@ final class CoachAIManager: ObservableObject {
 
         var seen = Set<String>()
         var weeklyTotals: [Int: Double] = [:]
-        var weeklyLongest: [Int: Double] = [:]
+        var weeklyLongRun: [Int: Double] = [:]
+        var longRunCounts: [Int: Int] = [:]
         var qualityDaysByWeek: [Int: [Date]] = [:]
         var result: [CoachWorkout] = []
 
@@ -380,7 +381,10 @@ final class CoachAIManager: ObservableObject {
             }
 
             weeklyTotals[item.week, default: 0] += item.distanceKm
-            weeklyLongest[item.week] = max(weeklyLongest[item.week] ?? 0, item.distanceKm)
+            if item.type.localizedCaseInsensitiveContains("дл") || item.type.localizedCaseInsensitiveContains("long") {
+                weeklyLongRun[item.week] = max(weeklyLongRun[item.week] ?? 0, item.distanceKm)
+                longRunCounts[item.week, default: 0] += 1
+            }
             if item.intervals != nil || item.type.localizedCaseInsensitiveContains("темп") ||
                 item.type.localizedCaseInsensitiveContains("интервал") {
                 if let date = schedule[key] { qualityDaysByWeek[item.week, default: []].append(date) }
@@ -407,10 +411,10 @@ final class CoachAIManager: ObservableObject {
         var previousVolume = previousWeekVolume
         for week in startWeek...endWeek {
             let total = weeklyTotals[week] ?? 0
-            let longest = weeklyLongest[week] ?? 0
+            let longRun = weeklyLongRun[week] ?? 0
             guard total > 0,
                   total <= max(previousVolume * 1.15, previousVolume + 2),
-                  longest <= total * 0.45 else {
+                  (longRun == 0 || (longRun <= total * 0.45 && (longRunCounts[week] ?? 0) <= 1)) else {
                 throw CoachAIError.unsafePlan
             }
             previousVolume = total
