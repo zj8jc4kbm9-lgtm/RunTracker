@@ -38,7 +38,7 @@ struct ContentView: View {
         TabView(selection: $selectedTab) {
             runScreen
                 .tabItem {
-                    Label("Пробежка", systemImage: "figure.run")
+                    Label("Тренировка", systemImage: "figure.run")
                 }
                 .tag(0)
 
@@ -309,7 +309,7 @@ struct ContentView: View {
                         Button {
                             withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { tracker.start() }
                         } label: {
-                            Label("Начать пробежку", systemImage: "play.fill")
+                            Label("Начать тренировку", systemImage: "play.fill")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
@@ -334,7 +334,7 @@ struct ContentView: View {
                 Button("Продолжить запись", role: .cancel) {}
             }
             .sheet(isPresented: $showPaceSettings) { paceSettings }
-            .navigationTitle("Пробежка")
+            .navigationTitle("Тренировка")
             .sheet(isPresented: $showOfflineMaps) { NavigationStack { OfflineMapsView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showOfflineMaps = false } } } } }
         }
     }
