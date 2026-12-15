@@ -23,10 +23,41 @@ final class KilometerVoice: NSObject, AVSpeechSynthesizerDelegate {
         return formatter.string(from: max(1, seconds.rounded())) ?? "0 секунд"
     }
 
-    func announce(kilometer: Int, elapsed: Double) {
+    func announce(distanceKilometers: Double, elapsed: Double) {
         guard UserDefaults.standard.object(forKey: "kilometerVoiceEnabled") as? Bool ?? true else { return }
-        guard kilometer > 0 else { return }
-        speak("Дистанция: \(kilometer) километров. Время: \(duration(elapsed)). Темп: \(duration(elapsed / Double(kilometer))).")
+        guard distanceKilometers > 0 else { return }
+
+        let roundedDistance = distanceKilometers.rounded()
+        let distanceDescription: String
+        if abs(distanceKilometers - roundedDistance) < 0.001 {
+            let value = Int(roundedDistance)
+            let lastTwoDigits = value % 100
+            let lastDigit = value % 10
+            let unit: String
+            if (11...14).contains(lastTwoDigits) {
+                unit = "километров"
+            } else if (2...4).contains(lastDigit) {
+                unit = "километра"
+            } else if lastDigit == 1 {
+                unit = "километр"
+            } else {
+                unit = "километров"
+            }
+            distanceDescription = "\(value) \(unit)"
+        } else {
+            let formatter = NumberFormatter()
+            formatter.locale = Locale(identifier: "ru_RU")
+            formatter.maximumFractionDigits = 1
+            formatter.minimumFractionDigits = 0
+            let value = formatter.string(from: NSNumber(value: distanceKilometers)) ?? String(format: "%.1f", distanceKilometers)
+            distanceDescription = "\(value) километра"
+        }
+
+        speak("Дистанция: \(distanceDescription). Время: \(duration(elapsed)). Темп: \(duration(elapsed / distanceKilometers)).")
+    }
+
+    func preview() {
+        speak("Проверка голосовых уведомлений. Голос работает.")
     }
 
     func speak(_ text: String) {
