@@ -13,8 +13,9 @@ final class CoachAIManager: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     let catalog = CoachModelDescriptor.current
-    private let chatModel: LLMSession.DownloadModel
-    private let structuredModel: LLMSession.DownloadModel
+    private let downloader: LLMSession.DownloadModel
+    private let chatModel: LLMSession.LocalModel
+    private let structuredModel: LLMSession.LocalModel
     private var chatSession: LLMSession?
 
     init() {
@@ -33,19 +34,17 @@ final class CoachAIManager: ObservableObject {
             options: .init(responseFormat: .json)
         )
 
-        chatModel = .llama(
+        let downloadModel = LLMSession.DownloadModel.llama(
             id: catalog.repositoryID,
             model: catalog.fileName,
             destination: destination,
             parameter: chatParameters
         )
-        structuredModel = .llama(
-            id: catalog.repositoryID,
-            model: catalog.fileName,
-            destination: destination,
-            parameter: structuredParameters
-        )
-        isReady = Self.hasExpectedModel(chatModel, catalog: catalog)
+        downloader = downloadModel
+        let modelURL = catalog.fileURL(in: downloadModel.modelPath)
+        chatModel = .llama(url: modelURL, parameter: chatParameters)
+        structuredModel = .llama(url: modelURL, parameter: structuredParameters)
+        isReady = Self.hasExpectedModel(at: modelURL, catalog: catalog)
     }
 
     var modelDisplayName: String { catalog.displayName }
@@ -59,13 +58,15 @@ final class CoachAIManager: ObservableObject {
         defer { isDownloading = false }
 
         do {
-            try await chatModel.downloadModel { [weak self] progress in
-                await self?.updateDownloadProgress(progress)
+            let fileURL = catalog.fileURL(in: downloader.modelPath)
+            if !Self.hasExpectedModel(at: fileURL, catalog: catalog) {
+                try? FileManager.default.removeItem(at: fileURL)
+                try? FileManager.default.removeItem(at: downloader.modelPath.appendingPathComponent(".filesmeta"))
+                try await downloader.downloadModel { [weak self] progress in
+                    await self?.updateDownloadProgress(progress)
+                }
             }
-            let fileURL = catalog.fileURL(in: chatModel.modelPath)
-            let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
-            let actualSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-            guard actualSize == catalog.expectedBytes else {
+            guard Self.hasExpectedModel(at: fileURL, catalog: catalog) else {
                 throw CoachAIError.modelSizeMismatch
             }
 
@@ -93,7 +94,7 @@ final class CoachAIManager: ObservableObject {
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, Self.hasExpectedModel(chatModel, catalog: catalog) else {
+        guard isReady, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         if chatSession == nil {
@@ -219,9 +220,7 @@ final class CoachAIManager: ObservableObject {
         }
     }
 
-    private static func hasExpectedModel(_ model: LLMSession.DownloadModel, catalog: CoachModelDescriptor) -> Bool {
-        guard model.isDownloaded else { return false }
-        let url = catalog.fileURL(in: model.modelPath)
+    private static func hasExpectedModel(at url: URL, catalog: CoachModelDescriptor) -> Bool {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = (attributes[.size] as? NSNumber)?.int64Value else { return false }
         return size == catalog.expectedBytes
