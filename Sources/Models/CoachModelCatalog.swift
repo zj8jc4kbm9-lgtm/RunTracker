@@ -26,7 +26,7 @@ struct CoachModelDescriptor: Sendable {
 
     static let current = CoachModelDescriptor(
         version: "vento-coach-v3.1-2b",
-        displayName: "Vento Coach 2B",
+        displayName: "Vento Coach V3.1 · 2B",
         repositoryID: "canivel/PaceMind-Qwen3.5-GGUF",
         fileName: "v3.1/pacemind-qwen3.5-2b-Q4_K_M.gguf",
         expectedBytes: 1_322_976_448,
