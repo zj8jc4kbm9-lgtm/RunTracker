@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import Charts
+import Pow
 
 struct ContentView: View {
     @StateObject private var tracker = LocationTrackingManager()
@@ -19,6 +20,8 @@ struct ContentView: View {
     @State private var selectedRouteID: UUID?
     @State private var period = 0
     @State private var recordsExpanded = false
+    @State private var finishCount = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -48,7 +51,7 @@ struct ContentView: View {
                 }
                 .tag(3)
         }
-        .tint(.black)
+        .tint(Color.primary)
         .onAppear {
             locationService.start()
         }
@@ -81,6 +84,7 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    sessionHero
                     Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
                         .tint(.green)
                     if !tracker.isTracking {
@@ -200,6 +204,7 @@ struct ContentView: View {
                             Button(role: .destructive) {
                                 if let run = tracker.finish() {
                                     store.add(run)
+                                    finishCount += 1
                                     selectedTab = 2
                                 }
                             } label: {
@@ -211,7 +216,7 @@ struct ContentView: View {
                         }
                     } else {
                         Button {
-                            tracker.start()
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { tracker.start() }
                         } label: {
                             Label("Начать пробежку", systemImage: "play.fill")
                                 .font(.headline)
@@ -221,6 +226,7 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(.runAccent)
                         .foregroundStyle(.black)
+                        .changeEffect(.shine(duration: 0.8), value: selectedTab, isEnabled: !reduceMotion)
                     }
 
                     Text("Запись GPS работает без мобильного интернета. Не закрывай приложение принудительно во время тренировки.")
@@ -269,6 +275,8 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("История")
+            .changeEffect(.feedback(hapticNotification: .success), value: finishCount)
+            .changeEffect(.spray(origin: .top) { Image(systemName: "sparkle").foregroundStyle(Color.runAccent) }, value: finishCount, isEnabled: !reduceMotion)
         }
     }
 
@@ -296,6 +304,7 @@ struct ContentView: View {
                                 .foregroundStyle(Color.runAccent)
                         }
                     }.frame(height: 160)
+                    .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: period)
                     .chartYAxisLabel("км")
                     HStack(spacing: 0) {
                         metric(
@@ -377,6 +386,8 @@ struct ContentView: View {
             Text(value)
                 .font(.system(size: 30, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: value)
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
             if !unit.isEmpty {
@@ -386,7 +397,31 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 14)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var sessionHero: some View {
+        HStack(spacing: 16) {
+            ZStack {
+                Circle().fill(Color.runAccent.opacity(0.14)).frame(width: 60, height: 60)
+                Image(systemName: tracker.isTracking ? (tracker.isPaused ? "pause.fill" : "figure.run") : "figure.run.circle.fill")
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(Color.runAccent)
+            }
+            .changeEffect(.ping(shape: Circle(), style: Color.runAccent, count: 2), value: tracker.isTracking, isEnabled: tracker.isTracking && !reduceMotion)
+            .changeEffect(.jump(height: 10), value: tracker.isPaused, isEnabled: !reduceMotion)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("RUNTRACKER").font(.system(size: 10, weight: .heavy, design: .monospaced)).tracking(3).foregroundStyle(Color.runAccent)
+                Text(tracker.isTracking ? (tracker.isPaused ? "На паузе" : "В движении") : "Время бежать").font(.system(size: 25, weight: .heavy, design: .rounded)).foregroundStyle(.white)
+                Text(tracker.isTracking ? "Тренировка" : "Твой следующий километр").font(.caption).foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .background(LinearGradient(colors: [Color(red: 0.06, green: 0.09, blue: 0.08), Color(red: 0.13, green: 0.22, blue: 0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+        .changeEffect(.shine(duration: 0.8), value: Int(tracker.distanceMeters / 1000), isEnabled: tracker.isTracking && !reduceMotion)
+        .changeEffect(.feedback(hapticImpact: .medium), value: tracker.isTracking)
     }
 
     static func timeString(_ seconds: TimeInterval) -> String {
