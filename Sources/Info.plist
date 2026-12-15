@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>0.4.0</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Для записи маршрута и темпа пробежки.</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Для продолжения записи при заблокированном экране.</string>
 <key>UIBackgroundModes</key><array><string>location</string><string>audio</string></array>
