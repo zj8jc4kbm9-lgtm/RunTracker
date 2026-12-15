@@ -365,7 +365,7 @@ final class CoachAIManager: ObservableObject {
         var seen = Set<String>()
         var weeklyTotals: [Int: Double] = [:]
         var weeklyLongest: [Int: Double] = [:]
-        var qualityDays: [Date] = []
+        var qualityDaysByWeek: [Int: [Date]] = [:]
         var result: [CoachWorkout] = []
 
         for item in decoded.workouts {
@@ -383,7 +383,7 @@ final class CoachAIManager: ObservableObject {
             weeklyLongest[item.week] = max(weeklyLongest[item.week] ?? 0, item.distanceKm)
             if item.intervals != nil || item.type.localizedCaseInsensitiveContains("темп") ||
                 item.type.localizedCaseInsensitiveContains("интервал") {
-                if let date = schedule[key] { qualityDays.append(date) }
+                if let date = schedule[key] { qualityDaysByWeek[item.week, default: []].append(date) }
             }
 
             if let interval = item.intervals {
@@ -416,11 +416,15 @@ final class CoachAIManager: ObservableObject {
             previousVolume = total
         }
 
-        let sortedQuality = qualityDays.sorted()
-        if sortedQuality.count > 2 { throw CoachAIError.unsafePlan }
-        for index in 1..<sortedQuality.count {
-            let days = calendar.dateComponents([.day], from: sortedQuality[index - 1], to: sortedQuality[index]).day ?? 99
-            if days <= 1 { throw CoachAIError.unsafePlan }
+        for weekDays in qualityDaysByWeek.values {
+            let sortedQuality = weekDays.sorted()
+            if sortedQuality.count > 2 { throw CoachAIError.unsafePlan }
+            if sortedQuality.count > 1 {
+                for index in 1..<sortedQuality.count {
+                    let days = calendar.dateComponents([.day], from: sortedQuality[index - 1], to: sortedQuality[index]).day ?? 99
+                    if days <= 1 { throw CoachAIError.unsafePlan }
+                }
+            }
         }
         return (result, previousVolume)
     }
