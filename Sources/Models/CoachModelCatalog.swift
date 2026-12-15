@@ -20,10 +20,8 @@ struct CoachModelDescriptor: Sendable {
             .appendingPathComponent(version, isDirectory: true)
     }
 
-    var expectedFileURL: URL {
-        rootDirectory
-            .appendingPathComponent(repositoryID, isDirectory: true)
-            .appendingPathComponent(fileName)
+    func fileURL(in repositoryDirectory: URL) -> URL {
+        repositoryDirectory.appending(path: fileName)
     }
 
     static let current = CoachModelDescriptor(
