@@ -63,20 +63,22 @@ struct ContentView: View {
             tracker.refreshElapsed()
         }
         .alert("Сообщение", isPresented: Binding(
-            get: { tracker.errorMessage != nil || locationService.errorMessage != nil },
+            get: { tracker.errorMessage != nil || locationService.errorMessage != nil || store.errorMessage != nil },
             set: {
                 if !$0 {
                     tracker.errorMessage = nil
                     locationService.errorMessage = nil
+                    store.errorMessage = nil
                 }
             }
         )) {
             Button("Понятно", role: .cancel) {
                 tracker.errorMessage = nil
                 locationService.errorMessage = nil
+                    store.errorMessage = nil
             }
         } message: {
-            Text(tracker.errorMessage ?? locationService.errorMessage ?? "")
+            Text(tracker.errorMessage ?? locationService.errorMessage ?? store.errorMessage ?? "")
         }
     }
 
@@ -206,8 +208,7 @@ struct ContentView: View {
                             }
 
                             Button(role: .destructive) {
-                                if let run = tracker.finish() {
-                                    store.add(run)
+                                if let run = tracker.finish(save: { store.add($0) }) {
                                     finishCount += 1
                                     completedRun = run
                                 }
