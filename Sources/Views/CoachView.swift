@@ -198,7 +198,7 @@ struct CoachView: View {
                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
             }
             .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-            .disabled(isGeneratingPlan || tracking || settings.pain || engine.baseline <= 0 || settings.weekdays.count < 2)
+            .disabled(isGeneratingPlan || tracking || settings.pain || engine.baseline <= 0 || settings.weekdays.count < 2 || settings.weekdays.count > 6)
             .changeEffect(.shine(duration: 0.8), value: generation, isEnabled: !reduceMotion)
             if isGeneratingPlan {
                 ProgressView(value: ai.planProgress).tint(.runAccent)
