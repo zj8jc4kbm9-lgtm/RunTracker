@@ -26,6 +26,7 @@ struct ContentView: View {
     @AppStorage("targetPaceSeconds") private var targetPace = 0
     @State private var showPaceSettings = false
     @State private var intervalPlan = IntervalPlan.load()
+    @State private var coachWorkout: CoachWorkout?
     @StateObject private var heartMonitor = HeartRateMonitor()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -56,6 +57,16 @@ struct ContentView: View {
                     Label("Статистика", systemImage: "chart.bar")
                 }
                 .tag(3)
+
+            CoachView(runs: store.runs, tracking: tracker.isTracking) { workout in
+                coachWorkout = workout
+                intervalPlan = workout.intervals
+                intervalPlan.save()
+                targetPace = 0
+                selectedTab = 0
+            }
+            .tabItem { Label("Тренер", systemImage: "sparkles") }
+            .tag(4)
         }
         .tint(Color.primary)
         .onAppear {
@@ -139,6 +150,18 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     sessionHero
+                    if let workout = coachWorkout {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label(workout.title, systemImage: "sparkles").font(.headline)
+                                Spacer()
+                                if !tracker.isTracking { Button { coachWorkout = nil; intervalPlan.enabled = false; intervalPlan.save() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Убрать тренировку") }
+                            }
+                            Text(String(format: "Цель: %.1f км", workout.kilometers)).font(.title2.bold().monospacedDigit())
+                            ProgressView(value: min(1, tracker.isTracking ? tracker.distanceMeters / max(1, workout.kilometers * 1000) : 0)).tint(.runAccent)
+                            Text(workout.explanation).font(.caption).foregroundStyle(.secondary)
+                        }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+                    }
                     HeartRatePanel(monitor: heartMonitor)
                     paceCoach
                     IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
