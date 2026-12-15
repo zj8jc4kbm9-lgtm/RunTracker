@@ -4,6 +4,7 @@ struct CoachChatView: View {
     @ObservedObject var ai: CoachAIManager
     let runs: [RunRecord]
     let settings: CoachSettings
+    let planWeeks: Int?
     let tracking: Bool
     @State private var question = ""
     @State private var answer = ""
@@ -58,13 +59,16 @@ struct CoachChatView: View {
         answer = ""
         let query = String(question.prefix(1000))
         let engine = CoachEngine(settings: settings, runs: runs)
+        let durationContext = planWeeks.map { "ИИ рекомендовал срок подготовки: \($0) недель." }
+            ?? settings.raceDate.map { "Дата целевого старта: \($0.formatted(date: .numeric, time: .omitted))." }
+            ?? "Срок подготовки ещё не рассчитан; ИИ должен определить его по истории и цели."
         let recent = runs.sorted { $0.startedAt > $1.startedAt }.prefix(8).map {
             String(format: "%.1f км, %.0f мин", $0.distanceKilometers, $0.duration / 60)
         }.joined(separator: "; ")
         let prompt = """
         Контекст пользователя RunTracker:
         Целевая дистанция: \(settings.distance) км.
-        Срок подготовки: \(settings.raceDate.map { $0.formatted(date: .numeric, time: .omitted) } ?? "ИИ определит самостоятельно").
+        \(durationContext)
         Средний недельный объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км.
         Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
         Дни бега: \(settings.weekdays.sorted()).
