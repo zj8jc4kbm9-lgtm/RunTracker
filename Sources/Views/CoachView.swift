@@ -80,6 +80,7 @@ struct CoachView: View {
                             .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
                         }
                     }
+                    CoachChatView(runs: runs, settings: settings, tracking: tracking)
                     Text("Алгоритмический план, не медицинская рекомендация и не гарантия готовности к дистанции. Перегенерируй после изменения самочувствия или объёма.").font(.footnote).foregroundStyle(.secondary)
                 }.padding()
             }.navigationTitle("Тренер")
