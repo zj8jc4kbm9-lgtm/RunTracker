@@ -17,6 +17,7 @@ struct ContentView: View {
         fallback: .automatic
     )
     @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
+    @State private var showVoiceSettings = false
     @State private var selectedTab = 0
     @State private var selectedRouteID: UUID?
     @State private var period = 0
@@ -172,8 +173,21 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             paceCoach
                             IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
-                            Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
-                                .tint(.green)
+                            Button {
+                                showVoiceSettings = true
+                            } label: {
+                                HStack {
+                                    Label("Голосовые уведомления", systemImage: "speaker.wave.2")
+                                    Spacer()
+                                    Text(kilometerVoiceEnabled ? "Вкл." : "Выкл.")
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.top, 10)
                     } label: {
@@ -334,6 +348,7 @@ struct ContentView: View {
                 Button("Продолжить запись", role: .cancel) {}
             }
             .sheet(isPresented: $showPaceSettings) { paceSettings }
+            .sheet(isPresented: $showVoiceSettings) { VoiceSettingsView() }
             .navigationTitle("Пробежка")
             .sheet(isPresented: $showOfflineMaps) { NavigationStack { OfflineMapsView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showOfflineMaps = false } } } } }
         }
