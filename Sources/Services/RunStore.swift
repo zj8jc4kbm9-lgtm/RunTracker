@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 final class RunStore: ObservableObject {
     @Published private(set) var runs: [RunRecord] = []
+    @Published var errorMessage: String?
+    private var canWrite = true
 
     private var fileURL: URL {
         FileManager.default
@@ -15,36 +17,45 @@ final class RunStore: ObservableObject {
         load()
     }
 
-    func add(_ run: RunRecord) {
-        runs.insert(run, at: 0)
-        save()
+    @discardableResult
+    func add(_ run: RunRecord) -> Bool {
+        if runs.contains(where: { $0.id == run.id }) { return true }
+        var updated = runs
+        updated.insert(run, at: 0)
+        return commit(updated)
     }
 
     func delete(at offsets: IndexSet) {
-        runs.remove(atOffsets: offsets)
-        save()
+        var updated = runs
+        updated.remove(atOffsets: offsets)
+        _ = commit(updated)
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            runs = []
-            return
-        }
-
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
+            let data = try Data(contentsOf: fileURL)
             runs = try JSONDecoder().decode([RunRecord].self, from: data)
                 .sorted { $0.startedAt > $1.startedAt }
         } catch {
-            runs = []
+            canWrite = false
+            errorMessage = "Не удалось прочитать историю. Исходный файл сохранён и защищён от перезаписи."
         }
     }
 
-    private func save() {
+    private func commit(_ updated: [RunRecord]) -> Bool {
+        guard canWrite else {
+            errorMessage = "История недоступна. Сохранение заблокировано для защиты данных."
+            return false
+        }
         do {
-            let data = try JSONEncoder().encode(runs)
+            let data = try JSONEncoder().encode(updated)
             try data.write(to: fileURL, options: [.atomic])
+            runs = updated
+            return true
         } catch {
-            print("Не удалось сохранить тренировки: \(error)")
+            errorMessage = "Не удалось сохранить тренировку: \(error.localizedDescription)"
+            return false
         }
     }
 }
