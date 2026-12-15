@@ -9,7 +9,8 @@ struct ContentView: View {
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
-    @AppStorage("offlineRunMap") private var offlineRunMap = true
+    @AppStorage("offlineRunMap") private var offlineRunMap = false
+    @AppStorage("offlineRunMapDefaultMigrated") private var offlineMapDefaultMigrated = false
     @State private var showOfflineMaps = false
     @State private var runMapPosition = MapCameraPosition.userLocation(
         followsHeading: false,
@@ -25,6 +26,7 @@ struct ContentView: View {
     @State private var confirmFinish = false
     @AppStorage("targetPaceSeconds") private var targetPace = 0
     @State private var showPaceSettings = false
+    @State private var showTrainingTools = false
     @State private var intervalPlan = IntervalPlan.load()
     @State private var coachWorkout: CoachWorkout?
     @StateObject private var heartMonitor = HeartRateMonitor()
@@ -70,6 +72,10 @@ struct ContentView: View {
         }
         .tint(Color.primary)
         .onAppear {
+            if !offlineMapDefaultMigrated {
+                offlineRunMap = false
+                offlineMapDefaultMigrated = true
+            }
             locationService.start()
         }
         .sheet(item: $completedRun) { run in
@@ -162,10 +168,20 @@ struct ContentView: View {
                         }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
                     }
                     HeartRatePanel(monitor: heartMonitor)
-                    paceCoach
-                    IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
-                    Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
-                        .tint(.green)
+                    DisclosureGroup(isExpanded: $showTrainingTools) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            paceCoach
+                            IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
+                            Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
+                                .tint(.green)
+                        }
+                        .padding(.top, 10)
+                    } label: {
+                        Label("Инструменты тренировки", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(14)
+                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
                     if !tracker.isTracking {
                         Picker("Маршрут", selection: $selectedRouteID) {
                             Text("Без маршрута").tag(UUID?.none)
