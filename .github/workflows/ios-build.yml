@@ -1,5 +1,5 @@
 name: iOS build
-# Trigger a fresh public-repository IPA build after visibility was changed.
+# Use the macOS 15 ARM runner after the macOS 26 queue timed out.
 on:
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
