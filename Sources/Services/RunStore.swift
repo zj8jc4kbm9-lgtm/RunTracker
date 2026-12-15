@@ -32,7 +32,15 @@ final class RunStore: ObservableObject {
     }
 
     func mergeBackup(_ imported: [RunRecord]) -> Bool {
-        guard imported.allSatisfy({ $0.distanceMeters.isFinite && $0.distanceMeters >= 0 && $0.duration.isFinite && $0.duration >= 0 && $0.points.allSatisfy { $0.latitude.isFinite && abs($0.latitude) <= 90 && $0.longitude.isFinite && abs($0.longitude) <= 180 } }) else {
+        let valid: Bool = imported.allSatisfy { (run: RunRecord) -> Bool in
+            guard run.distanceMeters.isFinite, run.distanceMeters >= 0,
+                  run.duration.isFinite, run.duration >= 0 else { return false }
+            return run.points.allSatisfy { (point: RoutePoint) -> Bool in
+                point.latitude.isFinite && point.latitude >= -90.0 && point.latitude <= 90.0 &&
+                point.longitude.isFinite && point.longitude >= -180.0 && point.longitude <= 180.0
+            }
+        }
+        guard valid else {
             errorMessage = "Резервная копия содержит некорректные данные."
             return false
         }
