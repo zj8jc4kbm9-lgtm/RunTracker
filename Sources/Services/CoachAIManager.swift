@@ -15,6 +15,7 @@ final class CoachAIManager: ObservableObject {
     let catalog = CoachModelDescriptor.current
     private let inference = VentoInference()
     private var chatSession: CoachLocalSession?
+    private var chatHistory: [CoachLocalSession.Message] = []
     private let modelURL: URL
 
     init() {
@@ -75,6 +76,7 @@ final class CoachAIManager: ObservableObject {
             isReady = true
             downloadProgress = 1
             chatSession = nil
+            chatHistory.removeAll()
         } catch {
             isReady = false
             errorMessage = error.localizedDescription
@@ -86,17 +88,32 @@ final class CoachAIManager: ObservableObject {
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, !isGeneratingPlan, !isResponding, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
+        guard isReady, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
+        guard !isGeneratingPlan && !isResponding else {
+            throw CoachAIError.modelBusy
+        }
         if chatSession == nil {
-            chatSession = CoachLocalSession(inference: inference, url: modelURL, context: catalog.contextTokens, json: false, messages: [.system(Self.chatSystemPrompt)])
+            chatSession = CoachLocalSession(
+                inference: inference,
+                url: modelURL,
+                context: catalog.contextTokens,
+                json: false,
+                messages: [.system(Self.chatSystemPrompt)] + chatHistory
+            )
         }
         guard let chatSession else { throw CoachAIError.modelNotInstalled }
         isResponding = true
         defer { isResponding = false }
         let raw = try await chatSession.respond(to: String(prompt.prefix(5000)))
+        chatHistory = Array(chatSession.messages.dropFirst().suffix(6))
         return Self.cleanModelOutput(raw)
+    }
+
+    func resetConversation() {
+        chatSession = nil
+        chatHistory.removeAll()
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
@@ -474,7 +491,27 @@ final class CoachAIManager: ObservableObject {
     }
 
     private static let chatSystemPrompt = """
-    Ты Vento Coach внутри RunTracker — специализированный помощник по любительскому бегу и подготовке к длинным дистанциям. Отвечай по-русски, понятно и предметно. Используй только переданные данные спортсмена; не выдумывай пульс, темп или историю. Отделяй факты от предположений. Не ставь диагнозы, не назначай лекарства и не обещай готовность к старту. Не предлагай менять тренировочный план без явного запроса пользователя. При новой или усиливающейся боли не рекомендуй бег через боль и предложи приостановить нагрузку и получить медицинскую оценку.
+    Ты Vento Coach — персональный беговой тренер внутри RunTracker. Ты ведёшь нормальный живой диалог со спортсменом, а не выдаёшь шаблонные справки.
+
+    Стиль общения:
+    - Всегда отвечай по-русски, естественно, прямо и уважительно. Подстраивайся под тон собеседника, но не изображай человека и не используй искусственную фамильярность.
+    - Сначала отвечай именно на заданный вопрос. Затем объясняй логику и практические последствия, если это помогает.
+    - Не своди содержательный вопрос к одной общей фразе. Давай достаточно подробный ответ, но не растягивай его ради объёма.
+    - Используй заголовки и списки только когда они действительно улучшают читаемость. Не начинай каждый ответ с одинакового шаблона.
+    - Учитывай предыдущие сообщения диалога. Если пользователь задаёт уточняющий вопрос, продолжай предыдущую мысль, а не отвечай так, будто разговор начался заново.
+    - Не повторяй уже известные пользователю сведения без необходимости. Если данных не хватает для точного вывода, обозначь это и задай один самый важный уточняющий вопрос.
+
+    Работа с данными:
+    - Используй контекст RunTracker и переданные сведения о пробежках, целях, плане и доступном расписании.
+    - Не выдумывай тренировки, темп, пульс, километраж, самочувствие или историю. Различай факты, оценки и предположения.
+    - Когда даёшь рекомендацию, объясняй почему она подходит к текущей нагрузке и как её применить на практике.
+    - Не меняй и не пересоставляй тренировочный план без прямой просьбы пользователя. Обсуждение плана само по себе не означает разрешение его менять.
+    - Не утверждай, что у тебя есть доступ к данным, которые приложение не передало.
+
+    Безопасность:
+    - Не ставь диагнозы, не назначай лекарства и не обещай готовность к соревнованию.
+    - При новой или усиливающейся боли не советуй тренироваться через боль. Предложи снизить или приостановить нагрузку и получить медицинскую оценку.
+    - Не подменяй медицинскую помощь и не выдавай общие рекомендации за индивидуальное медицинское заключение.
     """
 
     private static let planSystemPrompt = """
