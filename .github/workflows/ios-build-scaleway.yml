@@ -1,0 +1,81 @@
+name: iOS build (Scaleway Mac)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-scaleway
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Scaleway pre-installed GitHub runner on Apple Silicon.
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    env:
+      PATH: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+    steps:
+      - name: Check runner and Xcode
+        run: |
+          echo "=== Host ==="
+          uname -a
+          sw_vers
+          echo "=== Xcode ==="
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select Xcode 26 when available
+        run: |
+          XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' -print | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen if needed
+        run: |
+          if ! command -v brew >/dev/null 2>&1; then
+            echo "Homebrew is not available on PATH"
+            exit 1
+          fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project RunTracker.xcodeproj \
+            -scheme RunTracker \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          rm -rf Payload RunTracker-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/RunTracker.app" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload RunTracker-unsigned.ipa
+          unzip -l RunTracker-unsigned.ipa | head -40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RunTracker-unsigned-IPA-Scaleway
+          path: RunTracker-unsigned.ipa
+          retention-days: 14
