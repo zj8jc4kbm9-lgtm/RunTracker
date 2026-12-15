@@ -3,9 +3,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main, runtracker-pow, runtracker-glass, runtracker-pro, runtracker-elite, runtracker-coach, runtracker-ai, runtracker-0.11, runtracker-vento-0.12]
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
