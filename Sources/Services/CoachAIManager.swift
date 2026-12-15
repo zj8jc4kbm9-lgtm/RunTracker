@@ -1,8 +1,6 @@
 import Foundation
 import Combine
 import CryptoKit
-import LocalLLMClient
-import LocalLLMClientLlama
 
 @MainActor
 final class CoachAIManager: ObservableObject {
@@ -15,37 +13,28 @@ final class CoachAIManager: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     let catalog = CoachModelDescriptor.current
-    private let downloader: LLMSession.DownloadModel
-    private let chatModel: LLMSession.LocalModel
-    private let structuredModel: LLMSession.LocalModel
-    private var chatSession: LLMSession?
+    private let inference = VentoInference()
+    private var chatSession: CoachLocalSession?
+    private let modelURL: URL
 
     init() {
-        let destination = catalog.rootDirectory
-        let chatParameters = LlamaClient.Parameter(
-            context: catalog.contextTokens,
-            temperature: 0.7,
-            topK: 20,
-            topP: 0.8
-        )
-        let structuredParameters = LlamaClient.Parameter(
-            context: catalog.contextTokens,
-            temperature: 0.35,
-            topK: 20,
-            topP: 0.8,
-            options: .init(responseFormat: .json)
-        )
-
-        let downloadModel = LLMSession.DownloadModel.llama(
-            id: catalog.repositoryID,
-            model: catalog.fileName,
-            destination: destination,
-            parameter: chatParameters
-        )
-        downloader = downloadModel
-        let modelURL = catalog.fileURL(in: downloadModel.modelPath)
-        chatModel = .llama(url: modelURL, parameter: chatParameters)
-        structuredModel = .llama(url: modelURL, parameter: structuredParameters)
+        let root = catalog.rootDirectory
+        let canonical = root.appendingPathComponent("model.gguf")
+        // Reuse the already-downloaded GGUF from the previous package layout.
+        // Do not delete the user's 1.32 GB download when updating.
+        let name = (catalog.fileName as NSString).lastPathComponent
+        var existing: URL?
+        if Self.hasExpectedModel(at: canonical, catalog: catalog) {
+            existing = canonical
+        } else if let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
+            for case let file as URL in entries where file.lastPathComponent == name {
+                if Self.hasExpectedModel(at: file, catalog: catalog) {
+                    existing = file
+                    break
+                }
+            }
+        }
+        modelURL = existing ?? canonical
         isReady = Self.hasExpectedModel(at: modelURL, catalog: catalog)
     }
 
@@ -60,13 +49,15 @@ final class CoachAIManager: ObservableObject {
         defer { isDownloading = false }
 
         do {
-            let fileURL = catalog.fileURL(in: downloader.modelPath)
+            let fileURL = modelURL
             if !Self.hasExpectedModel(at: fileURL, catalog: catalog) {
-                try? FileManager.default.removeItem(at: fileURL)
-                try? FileManager.default.removeItem(at: downloader.modelPath.appendingPathComponent(".filesmeta"))
-                try await downloader.downloadModel { [weak self] progress in
-                    await self?.updateDownloadProgress(progress)
+                guard let remote = URL(string: "https://huggingface.co/\(catalog.repositoryID)/resolve/main/\(catalog.fileName)") else {
+                    throw URLError(.badURL)
                 }
+                let transfer = VentoDownloadDelegate(destination: fileURL) { [weak self] value in
+                    Task { @MainActor in self?.updateDownloadProgress(value) }
+                }
+                try await transfer.download(from: remote)
             }
             guard Self.hasExpectedModel(at: fileURL, catalog: catalog) else {
                 throw CoachAIError.modelSizeMismatch
@@ -78,7 +69,6 @@ final class CoachAIManager: ObservableObject {
             }.value
             guard actualHash == expectedHash else {
                 try? FileManager.default.removeItem(at: fileURL)
-                try? FileManager.default.removeItem(at: downloader.modelPath.appendingPathComponent(".filesmeta"))
                 throw CoachAIError.modelChecksumMismatch
             }
 
@@ -96,11 +86,11 @@ final class CoachAIManager: ObservableObject {
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, !isGeneratingPlan, !isResponding, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
+        guard isReady, !isGeneratingPlan, !isResponding, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         if chatSession == nil {
-            chatSession = LLMSession(model: chatModel, messages: [.system(Self.chatSystemPrompt)])
+            chatSession = CoachLocalSession(inference: inference, url: modelURL, context: catalog.contextTokens, json: false, messages: [.system(Self.chatSystemPrompt)])
         }
         guard let chatSession else { throw CoachAIError.modelNotInstalled }
         isResponding = true
@@ -110,7 +100,7 @@ final class CoachAIManager: ObservableObject {
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
-        guard isReady, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
+        guard isReady, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         guard !settings.pain else { throw CoachAIError.pain }
@@ -151,7 +141,7 @@ final class CoachAIManager: ObservableObject {
             raceDate: settings.raceDate
         )
 
-        let session = LLMSession(model: structuredModel, messages: [.system(Self.planSystemPrompt)])
+        let session = CoachLocalSession(inference: inference, url: modelURL, context: catalog.contextTokens, json: true, messages: [.system(Self.planSystemPrompt)])
         do {
             let durationRaw = try await session.respond(to: durationPrompt)
             let duration = try Self.decodeDuration(durationRaw)
