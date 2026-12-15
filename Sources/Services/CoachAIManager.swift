@@ -199,8 +199,20 @@ final class CoachAIManager: ObservableObject {
                 planProgress = Double(blockIndex + 1) / Double(max(1, blockStarts.count))
             }
 
+            let orderedWorkouts = workouts.sorted { $0.day < $1.day }
+            let qualityDates = orderedWorkouts.filter {
+                $0.intervals.enabled ||
+                $0.title.localizedCaseInsensitiveContains("темп") ||
+                $0.title.localizedCaseInsensitiveContains("интервал")
+            }.map(\.day)
+            if qualityDates.count > 1 {
+                for index in 1..<qualityDates.count {
+                    let days = calendar.dateComponents([.day], from: qualityDates[index - 1], to: qualityDates[index]).day ?? 99
+                    if days <= 1 { throw CoachAIError.unsafePlan }
+                }
+            }
             let rationale = Self.cleanModelOutput(duration.rationale)
-            return CoachPlanResult(weeks: weeks, durationRationale: rationale, workouts: workouts.sorted { $0.day < $1.day })
+            return CoachPlanResult(weeks: weeks, durationRationale: rationale, workouts: orderedWorkouts)
         } catch {
             planProgress = 0
             throw error
