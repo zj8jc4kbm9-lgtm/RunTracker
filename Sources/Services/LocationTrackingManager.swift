@@ -12,12 +12,12 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     @Published var errorMessage: String?
 
     private let voice = KilometerVoice()
-    private var announcedKilometer = 0
+    private var announcedDistanceMeters = 0.0
     private var rejectedFix: RoutePoint?
     private var workoutID = UUID()
     private var activePlan = IntervalPlan()
     private var lastStage = -1
-    private var lastPacePrompt = -60.0
+    private var lastPacePrompt = 0.0
 
 
     private let locationManager = CLLocationManager()
@@ -171,11 +171,26 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             let stage = activePlan.stage(at: elapsedSeconds)
             if stage.index != lastStage {
                 lastStage = stage.index
-                voice.speak(stage.title)
+                let preferenceKey = stage.title == "План выполнен"
+                    ? "intervalCompletionVoiceEnabled"
+                    : "intervalStageVoiceEnabled"
+                let enabled = UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
+                if enabled {
+                    voice.speak(stage.title)
+                }
             }
         }
+
         let target = UserDefaults.standard.integer(forKey: "targetPaceSeconds")
-        if target > 0, elapsedSeconds >= 60, elapsedSeconds - lastPacePrompt >= 60, let pace = currentPaceSecondsPerKilometer() {
+        let paceVoiceEnabled = UserDefaults.standard.object(forKey: "paceVoiceEnabled") as? Bool ?? true
+        let configuredInterval = UserDefaults.standard.object(forKey: "paceVoiceIntervalSeconds") as? Int ?? 60
+        let promptInterval = Double(max(30, configuredInterval))
+
+        if paceVoiceEnabled,
+           target > 0,
+           elapsedSeconds >= 60,
+           elapsedSeconds - lastPacePrompt >= promptInterval,
+           let pace = currentPaceSecondsPerKilometer() {
             let delta = Int(pace.rounded()) - target
             if abs(delta) > 15 {
                 lastPacePrompt = elapsedSeconds
@@ -190,9 +205,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         workoutID = UUID()
         activePlan = IntervalPlan.load()
         lastStage = -1
-        lastPacePrompt = -60
+        lastPacePrompt = 0
         rejectedFix = nil
-        announcedKilometer = 0
+        announcedDistanceMeters = 0
         distanceMeters = 0
         elapsedSeconds = 0
         accumulatedSeconds = 0
@@ -223,7 +238,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         elapsedSeconds = snapshot.elapsedSeconds
         accumulatedSeconds = snapshot.elapsedSeconds
         distanceMeters = snapshot.distanceMeters
-        announcedKilometer = Int(distanceMeters / 1000)
+        announcedDistanceMeters = distanceMeters
         points = snapshot.points
         activeSegmentStartedAt = nil
         isTracking = true
@@ -338,13 +353,23 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                 }
             }
 
-            let reached = Int(distanceMeters / 1000)
-            if reached > announcedKilometer {
-                announcedKilometer = reached
-                let beforeDistance = distanceMeters - segmentDistance
-                let fraction = segmentDistance > 0 ? min(1, max(0, (Double(reached) * 1000 - beforeDistance) / segmentDistance)) : 1
-                let beforeTime = points.last?.elapsedSeconds ?? elapsedAtFix
-                voice.announce(kilometer: reached, elapsed: beforeTime + (elapsedAtFix - beforeTime) * fraction)
+            let configuredDistanceInterval = UserDefaults.standard.object(forKey: "distanceVoiceIntervalMeters") as? Int ?? 1_000
+            let distanceInterval = Double(max(0, configuredDistanceInterval))
+
+            if distanceInterval > 0 {
+                let reachedCheckpoint = floor(distanceMeters / distanceInterval) * distanceInterval
+                if reachedCheckpoint > announcedDistanceMeters {
+                    announcedDistanceMeters = reachedCheckpoint
+                    let beforeDistance = distanceMeters - segmentDistance
+                    let fraction = segmentDistance > 0
+                        ? min(1, max(0, (reachedCheckpoint - beforeDistance) / segmentDistance))
+                        : 1
+                    let beforeTime = points.last?.elapsedSeconds ?? elapsedAtFix
+                    let checkpointTime = beforeTime + (elapsedAtFix - beforeTime) * fraction
+                    voice.announce(distanceKilometers: reachedCheckpoint / 1_000, elapsed: checkpointTime)
+                }
+            } else {
+                announcedDistanceMeters = distanceMeters
             }
 
             points.append(point.withTrackingMetrics(
