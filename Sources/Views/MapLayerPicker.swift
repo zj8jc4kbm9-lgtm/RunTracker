@@ -21,7 +21,7 @@ struct MapLayerPicker: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(11)
-                .background(.regularMaterial, in: Circle())
+                .runGlassCircle()
         }
         .accessibilityLabel("Выбрать тип карты")
     }
