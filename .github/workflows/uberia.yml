@@ -1,0 +1,37 @@
+name: Uberia iOS
+on:
+  push:
+    branches: [uberia-ios]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Uberia
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned upstream game
+        run: |
+          git clone https://github.com/ccherosc/uberia-sidescroller.git Upstream
+          git -C Upstream checkout 3aa8dfb0c9517a19f936c7878ca16e1de68277b9
+          python3 prepare.py
+          for script in Game/js/*.js; do node --check "$script"; done
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned iOS app
+        run: xcodebuild -project Uberia.xcodeproj -scheme Uberia -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/UberiaBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Package and validate IPA
+        run: |
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/UberiaBuild/Build/Products/Release-iphoneos/Uberia.app" Payload/
+          test -f Payload/Uberia.app/Game/index.html
+          test -f Payload/Uberia.app/Game/js/game.js
+          test -f Payload/Uberia.app/Game/LICENSE
+          ditto -c -k --sequesterRsrc --keepParent Payload Uberia-1.0.ipa
+          unzip -tq Uberia-1.0.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Uberia-IPA
+          path: Uberia/Uberia-1.0.ipa
+          retention-days: 14
