@@ -18,7 +18,7 @@ struct CoachChatView: View {
             Text("Задавай вопросы о подготовке. Модель учитывает твои цели и последние пробежки.")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("Например: почему на этой неделе меньше километров?", text: $question, axis: .vertical)
-                .lineLimit(2...5).textFieldStyle(.roundedBorder).disabled(busy || tracking)
+                .lineLimit(2...5).textFieldStyle(.roundedBorder).disabled(busy || tracking || ai.isGeneratingPlan)
             HStack {
                 Button {
                     ask()
@@ -26,14 +26,14 @@ struct CoachChatView: View {
                     Label("Спросить тренера", systemImage: "paperplane.fill")
                 }
                 .modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-                .disabled(busy || tracking || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(busy || tracking || ai.isGeneratingPlan || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if busy {
                     ProgressView()
                     Button("Отмена") { job?.cancel() }
                 }
             }
-            if tracking {
-                Text("Общение с ИИ приостанавливается во время записи пробежки.")
+            if tracking || ai.isGeneratingPlan {
+                Text(tracking ? "Общение с ИИ приостанавливается во время записи пробежки." : "Тренер занят составлением плана.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !answer.isEmpty {
