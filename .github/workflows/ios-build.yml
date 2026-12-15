@@ -8,7 +8,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-26-intel
+    # Keep the 4-core / 14 GB Intel profile for the llama.cpp build; test the macOS 15 image pool.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
