@@ -119,17 +119,19 @@ struct GenesisSave:Codable {
             let dt=max(0,Date().timeIntervalSince(old.last))
             if dt>15 { offline(dt) }
         }
+        wave=1+s.worldKills/35
         save()
     }
     var world:World { worlds[s.world] }
     var branchLevels:[Int] { (0..<8).map { b in s.research.filter{$0/10==b}.count } }
     func branch(_ b:Int)->Int { s.research.filter{$0/10==b}.count }
     var terraformProgress:Double { s.terraform.reduce(0,+)/4 }
-    var difficulty:Double { pow(2.4,Double(s.world))*pow(2.0,Double(s.sector))*(1+Double(wave-1)*0.07) }
+    var difficulty:Double { pow(2.4,Double(s.world))*pow(2.0,Double(s.sector))*(1+log(1+Double(wave-1))*0.24) }
     var damage:Double {
         let w=weapons[s.weapon]
         let alloyFactor=s.alloy >= 0 ? 1.55:1
-        return w.damage*pow(1.16,Double(s.weaponLevels[s.weapon,default:0]))*pow(1.14,Double(branch(0)))*(1+Double(s.legacy[0,default:0])*0.2)*alloyFactor
+        let relicFactor=1+Double(s.relics.values.reduce(0,+))*0.025*(1+Double(branch(6))*0.2)
+        return w.damage*pow(1.16,Double(s.weaponLevels[s.weapon,default:0]))*pow(1.14,Double(branch(0)))*(1+Double(s.legacy[0,default:0])*0.2)*alloyFactor*relicFactor
     }
     var fireDelay:Double { max(0.06,weapons[s.weapon].delay / (s.equipped.contains(7) ? 1.35:1) / (1+Double(branch(0))*0.025)) }
     var passiveOre:Double { Double(s.drones)*0.45*pow(1.8,Double(s.world))*pow(1.16,Double(branch(2)))*(1+Double(s.legacy[1,default:0])*0.25) }
@@ -159,7 +161,7 @@ struct GenesisSave:Codable {
     }
     func weaponCost(_ id:Int)->Double { ceil(weapons[id].cost*pow(1.8,Double(s.sector))) }
     func buyWeapon(_ id:Int){
-        if s.unlocked.contains(id){s.weapon=id;return}
+        if s.unlocked.contains(id){if s.weapon != id {s.alloy = -1};s.weapon=id;save();return}
         let c=weaponCost(id);guard s.ore>=c else{return}
         s.ore-=c;s.unlocked.insert(id);s.weapon=id;s.alloy = -1;notice="Открыто: "+weapons[id].name;save()
     }
@@ -201,7 +203,7 @@ struct GenesisSave:Codable {
     }
     func terraformCost(_ i:Int)->Double {
         let p=s.terraform[i]
-        return ceil(world.cost*0.035*pow(1.12,p/5)*pow(0.94,Double(branch(i==0 || i==1 ? 5:4))))
+        return ceil(world.cost*0.018*pow(1.10,p/5)*pow(0.94,Double(branch(i==0 || i==1 ? 5:4))))
     }
     func canTerraform(_ i:Int)->Bool {
         s.terraform[i]<100 && (i==0 || s.terraform[i-1]>=25) && s.ore>=terraformCost(i) && s.energy>=terraformCost(i)*0.16
@@ -214,8 +216,8 @@ struct GenesisSave:Codable {
     }
     func travel(){
         guard terraformProgress>=100 else{return}
-        if s.world==worlds.count-1 {s.world=0;s.sector+=1;s.seeds+=10;notice="Открыт новый сектор галактики"}
-        else {s.world+=1;notice="Прибытие: "+world.name}
+        if s.world==worlds.count-1 {s.world=0;s.sector+=1;s.seeds+=10+branch(7);notice="Открыт новый сектор галактики"}
+        else {s.world+=1;s.seeds+=branch(7)/3;notice="Прибытие: "+world.name}
         s.terraform=[0,0,0,0];s.worldKills=0;wave=1;save()
     }
     func launch(_ region:Int){
