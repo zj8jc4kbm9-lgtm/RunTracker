@@ -84,7 +84,6 @@ extern "C" vento_handle * vento_open(const char * path, int32_t context_tokens, 
         auto * h = new vento_handle();
         auto mp = llama_model_default_params();
         mp.n_gpu_layers = layers;
-        mp.use_mmap = true;
         mp.load_mtp = false;
         h->model = llama_model_load_from_file(path, mp);
         if (!h->model) { delete h; continue; }
