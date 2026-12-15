@@ -76,7 +76,7 @@ final class CoachAIManager: ObservableObject {
             }.value
             guard actualHash == expectedHash else {
                 try? FileManager.default.removeItem(at: fileURL)
-                try? FileManager.default.removeItem(at: chatModel.modelPath.appendingPathComponent(".filesmeta"))
+                try? FileManager.default.removeItem(at: downloader.modelPath.appendingPathComponent(".filesmeta"))
                 throw CoachAIError.modelChecksumMismatch
             }
 
@@ -106,7 +106,7 @@ final class CoachAIManager: ObservableObject {
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
-        guard isReady, Self.hasExpectedModel(chatModel, catalog: catalog) else {
+        guard isReady, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         guard !settings.pain else { throw CoachAIError.pain }
