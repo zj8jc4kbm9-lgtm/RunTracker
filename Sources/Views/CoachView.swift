@@ -218,7 +218,7 @@ struct CoachView: View {
                 }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.runAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
+            .background(Color.runAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
             HStack {
                 Button { week = max(0, week - 1) } label: { Image(systemName: "chevron.left") }
                     .disabled(week == 0)
