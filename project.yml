@@ -4,6 +4,9 @@ options:
   deploymentTarget:
     iOS: "17.0"
 packages:
+  LocalLLMClient:
+    url: https://github.com/tattn/LocalLLMClient.git
+    exactVersion: 0.5.0
   Pow:
     url: https://github.com/EmergeTools/Pow
     exactVersion: 1.0.5
@@ -18,10 +21,15 @@ targets:
     dependencies:
       - package: MapLibre
       - package: Pow
+      - package: LocalLLMClient
+        product: LocalLLMClient
+      - package: LocalLLMClient
+        product: LocalLLMClientLlama
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app
         SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_INTEROP_MODE: objcxx
         INFOPLIST_FILE: Sources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
