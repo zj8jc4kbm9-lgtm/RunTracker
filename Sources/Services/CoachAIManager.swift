@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 import LocalLLMClient
 import LocalLLMClientLlama
 
@@ -8,24 +9,47 @@ final class CoachAIManager: ObservableObject {
     @Published private(set) var isReady = false
     @Published private(set) var isDownloading = false
     @Published private(set) var downloadProgress = 0.0
+    @Published private(set) var planProgress = 0.0
     @Published private(set) var errorMessage: String?
 
-    private let model: LLMSession.DownloadModel
+    let catalog = CoachModelDescriptor.current
+    private let chatModel: LLMSession.DownloadModel
+    private let structuredModel: LLMSession.DownloadModel
     private var chatSession: LLMSession?
 
     init() {
-        model = LLMSession.DownloadModel.llama(
-            id: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-            model: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-            parameter: .init(context: 8192, temperature: 0.25, topK: 40, topP: 0.9)
+        let destination = catalog.rootDirectory
+        let chatParameters = LlamaClient.Parameter(
+            context: catalog.contextTokens,
+            temperature: 0.7,
+            topK: 20,
+            topP: 0.8
         )
-        isReady = model.isDownloaded
-        if isReady {
-            chatSession = LLMSession(model: model, messages: [.system(Self.chatSystemPrompt)])
-        }
+        let structuredParameters = LlamaClient.Parameter(
+            context: catalog.contextTokens,
+            temperature: 0.35,
+            topK: 20,
+            topP: 0.8,
+            options: .init(responseFormat: .json)
+        )
+
+        chatModel = .llama(
+            id: catalog.repositoryID,
+            model: catalog.fileName,
+            destination: destination,
+            parameter: chatParameters
+        )
+        structuredModel = .llama(
+            id: catalog.repositoryID,
+            model: catalog.fileName,
+            destination: destination,
+            parameter: structuredParameters
+        )
+        isReady = Self.hasExpectedModel(chatModel, catalog: catalog)
     }
 
-    var modelSizeDescription: String { "Около 1 ГБ · загрузка один раз" }
+    var modelDisplayName: String { catalog.displayName }
+    var modelSizeDescription: String { catalog.downloadDescription }
 
     func download() async {
         guard !isDownloading, !isReady else { return }
@@ -33,129 +57,335 @@ final class CoachAIManager: ObservableObject {
         downloadProgress = 0
         errorMessage = nil
         defer { isDownloading = false }
+
         do {
-            try await model.downloadModel { [weak self] progress in
-                await self?.updateProgress(progress)
+            try await chatModel.downloadModel { [weak self] progress in
+                await self?.updateDownloadProgress(progress)
             }
-            isReady = model.isDownloaded
-            guard isReady else {
-                errorMessage = "Загрузка завершилась, но файл модели не найден. Попробуй ещё раз."
-                return
+            let fileURL = catalog.fileURL(in: chatModel.modelPath)
+            let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+            let actualSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            guard actualSize == catalog.expectedBytes else {
+                throw CoachAIError.modelSizeMismatch
             }
-            chatSession = LLMSession(model: model, messages: [.system(Self.chatSystemPrompt)])
+
+            let expectedHash = catalog.sha256
+            let actualHash = try await Task.detached(priority: .utility) {
+                try sha256File(at: fileURL)
+            }.value
+            guard actualHash == expectedHash else {
+                try? FileManager.default.removeItem(at: fileURL)
+                try? chatModel.removeMetadata()
+                throw CoachAIError.modelChecksumMismatch
+            }
+
+            isReady = true
+            downloadProgress = 1
+            chatSession = nil
         } catch {
-            errorMessage = "Не удалось загрузить модель: \(error.localizedDescription)"
+            isReady = false
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func updateProgress(_ value: Double) {
+    private func updateDownloadProgress(_ value: Double) {
         downloadProgress = min(1, max(0, value))
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, model.isDownloaded else { throw CoachAIError.modelNotInstalled }
+        guard isReady, Self.hasExpectedModel(chatModel, catalog: catalog) else {
+            throw CoachAIError.modelNotInstalled
+        }
         if chatSession == nil {
-            chatSession = LLMSession(model: model, messages: [.system(Self.chatSystemPrompt)])
+            chatSession = LLMSession(model: chatModel, messages: [.system(Self.chatSystemPrompt)])
         }
         guard let chatSession else { throw CoachAIError.modelNotInstalled }
-        return try await chatSession.respond(to: prompt)
+        let raw = try await chatSession.respond(to: String(prompt.prefix(5000)))
+        return Self.cleanModelOutput(raw)
     }
 
-    func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> [CoachWorkout] {
-        guard isReady, model.isDownloaded else { throw CoachAIError.modelNotInstalled }
+    func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
+        guard isReady, Self.hasExpectedModel(chatModel, catalog: catalog) else {
+            throw CoachAIError.modelNotInstalled
+        }
         guard !settings.pain else { throw CoachAIError.pain }
         let engine = CoachEngine(settings: settings, runs: runs)
         guard engine.baseline > 0 else { throw CoachAIError.missingBase }
-        guard settings.weekdays.count >= 2 else { throw CoachAIError.tooFewDays }
+        guard (2...6).contains(settings.weekdays.count) else { throw CoachAIError.invalidTrainingDays }
 
-        let history = runs.sorted { $0.startedAt > $1.startedAt }.prefix(12).map { run in
+        // Release the conversational context before creating the structured-output session.
+        chatSession = nil
+        planProgress = 0
+
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: startDate)
+        let currentWeek = calendar.dateInterval(of: .weekOfYear, for: today)
+        guard let firstTrainingWeek = currentWeek?.end else { throw CoachAIError.invalidDuration }
+
+        let raceWeeks: Int?
+        if let raceDate = settings.raceDate {
+            let days = calendar.dateComponents([.day], from: firstTrainingWeek, to: calendar.startOfDay(for: raceDate)).day ?? 0
+            let available = Int(ceil(Double(days) / 7.0))
+            guard (4...52).contains(available) else {
+                throw available < 4 ? CoachAIError.targetTooSoon : CoachAIError.targetTooFar
+            }
+            raceWeeks = available
+        } else {
+            raceWeeks = nil
+        }
+
+        let recentHistory = Self.historySummary(runs)
+        let durationPrompt = Self.durationPrompt(
+            settings: settings,
+            engine: engine,
+            history: recentHistory,
+            raceWeeks: raceWeeks,
+            raceDate: settings.raceDate
+        )
+
+        let session = LLMSession(model: structuredModel, messages: [.system(Self.planSystemPrompt)])
+        do {
+            let durationRaw = try await session.respond(to: durationPrompt)
+            let duration = try Self.decodeDuration(durationRaw)
+            let weeks = raceWeeks ?? duration.weeks
+            guard (4...52).contains(weeks) else { throw CoachAIError.invalidDuration }
+            if raceWeeks == nil, !(8...52).contains(duration.weeks) {
+                throw CoachAIError.invalidDuration
+            }
+
+            let schedule = Self.makeSchedule(
+                weeks: weeks,
+                weekdays: settings.weekdays,
+                firstWeekStart: firstTrainingWeek,
+                raceDate: settings.raceDate,
+                calendar: calendar
+            )
+            guard !schedule.isEmpty else { throw CoachAIError.invalidDuration }
+
+            var workouts: [CoachWorkout] = []
+            var previousWeekVolume = engine.baseline
+            let blockSize = 4
+            let blockStarts = Array(stride(from: 1, through: weeks, by: blockSize))
+
+            for (blockIndex, blockStart) in blockStarts.enumerated() {
+                try Task.checkCancellation()
+                let blockEnd = min(weeks, blockStart + blockSize - 1)
+                let prompt = Self.blockPrompt(
+                    settings: settings,
+                    engine: engine,
+                    history: recentHistory,
+                    startWeek: blockStart,
+                    endWeek: blockEnd,
+                    schedule: schedule,
+                    previousWeekVolume: previousWeekVolume,
+                    totalWeeks: weeks
+                )
+
+                // Reset the message history between blocks. The GGUF stays loaded,
+                // while the prompt cache can reuse the common system instruction.
+                session.messages = [.system(Self.planSystemPrompt)]
+                let raw = try await session.respond(to: prompt)
+                let block = try Self.decodeBlock(
+                    raw,
+                    startWeek: blockStart,
+                    endWeek: blockEnd,
+                    schedule: schedule,
+                    settings: settings,
+                    previousWeekVolume: previousWeekVolume,
+                    calendar: calendar
+                )
+                workouts.append(contentsOf: block.workouts)
+                previousWeekVolume = block.lastWeekVolume
+                planProgress = Double(blockIndex + 1) / Double(max(1, blockStarts.count))
+            }
+
+            let rationale = Self.cleanModelOutput(duration.rationale)
+            return CoachPlanResult(weeks: weeks, durationRationale: rationale, workouts: workouts.sorted { $0.day < $1.day })
+        } catch {
+            planProgress = 0
+            throw error
+        }
+    }
+
+    private static func hasExpectedModel(_ model: LLMSession.DownloadModel, catalog: CoachModelDescriptor) -> Bool {
+        guard model.isDownloaded else { return false }
+        let url = catalog.fileURL(in: model.modelPath)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value else { return false }
+        return size == catalog.expectedBytes
+    }
+
+    private static func historySummary(_ runs: [RunRecord]) -> String {
+        runs.sorted { $0.startedAt > $1.startedAt }.prefix(16).map { run in
             let pace = run.averagePaceSecondsPerKilometer.map { String(format: "%.0f сек/км", $0) } ?? "нет данных"
             return "\(run.startedAt.formatted(date: .numeric, time: .omitted)): \(String(format: "%.2f", run.distanceKilometers)) км, \(Int(run.duration / 60)) мин, темп \(pace)"
         }.joined(separator: "\n")
-        let dayNames = settings.weekdays.sorted().map { "\($0)=\(Self.weekdayName($0))" }.joined(separator: ", ")
-        let prompt = """
-        Составь индивидуальную программу беговых тренировок. Верни ТОЛЬКО валидный JSON, без Markdown и пояснений вне JSON.
-        Профиль:
-        - Целевая дистанция: \(settings.distance) км.
-        - Продолжительность подготовки: \(settings.weeks) недель.
-        - Доступные дни: \(dayNames). Нумерация weekday: 1=воскресенье, 2=понедельник, 3=вторник, 4=среда, 5=четверг, 6=пятница, 7=суббота.
-        - Средний объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км в неделю.
-        - Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
-        - Повышенная усталость: \(settings.tired ? "да" : "нет").
-        - Новая или усиливающаяся боль: нет. Если в профиле указана боль, план не создавай.
-        - Последние тренировки:\n\(history.isEmpty ? "История пока отсутствует." : history)
-        
-        Правила:
-        1. Создай ровно одну тренировку на каждый выбранный день каждой недели: всего \(settings.weeks * settings.weekdays.count) тренировок.
-        2. Сохраняй доступные дни, не ставь тренировки в другие дни.
-        3. Чередуй лёгкие, длительные и, если база позволяет, умеренные темповые/интервальные занятия. Не назначай тяжёлые тренировки подряд.
-        4. Постепенно развивай объём, предусматривай разгрузочные недели примерно каждые 3-4 недели и снижение нагрузки перед целевым стартом.
-        5. Не делай резких скачков недельного километража. Первая неделя должна быть близка к текущему среднему объёму \(String(format: "%.1f", engine.baseline)) км/нед.
-        6. Длительная пробежка не должна превышать 50 процентов недельного объёма; не назначай тренировочную дистанцию более 45 км за одно занятие.
-        7. Если база недостаточна для цели, прямо укажи это в explanation первой недели и составь осторожный базовый план, не обещая готовность к старту.
-        8. При усталости снизь объём и интенсивность. Не назначай спринты.
-        9. Интервалы указывай только для качественной тренировки. Разминка и заминка обязательны.
-        10. Значения kilometers должны быть числами в километрах, не строками. Все тренировки должны иметь положительную дистанцию.
-        
-        Формат:
-        {
-          "workouts": [
-            {
-              "week": 1,
-              "weekday": 2,
-              "type": "Лёгкий бег",
-              "distanceKm": 5.0,
-              "explanation": "Комфортный разговорный темп.",
-              "intervals": null
-            },
-            {
-              "week": 1,
-              "weekday": 5,
-              "type": "Интервальная",
-              "distanceKm": 7.0,
-              "explanation": "Контролируемая работа без спринта.",
-              "intervals": {
-                "warmup": 600,
-                "effort": 60,
-                "recovery": 120,
-                "repetitions": 4,
-                "cooldown": 600
-              }
-            }
-          ]
-        }
-        Верни все \(settings.weeks * settings.weekdays.count) занятия. Не сокращай программу и не используй многоточия.
-        """
-        let planSession = LLMSession(model: model, messages: [.system("Ты опытный, осторожный помощник по беговой подготовке. Соблюдай ограничения пользователя и возвращай только запрошенный JSON.")])
-        let raw = try await planSession.respond(to: prompt)
-        return try Self.decodeAndValidate(raw, settings: settings, baseline: engine.baseline, startDate: startDate)
     }
 
-    private static func decodeAndValidate(_ raw: String, settings: CoachSettings, baseline: Double, startDate: Date) throws -> [CoachWorkout] {
-        guard let first = raw.firstIndex(of: "{"), let last = raw.lastIndex(of: "}"), first <= last else {
+    private static func durationPrompt(
+        settings: CoachSettings,
+        engine: CoachEngine,
+        history: String,
+        raceWeeks: Int?,
+        raceDate: Date?
+    ) -> String {
+        let dateContext: String
+        if let raceDate, let raceWeeks {
+            dateContext = """
+            Дата целевого старта: \(raceDate.formatted(date: .long, time: .omitted)).
+            До старта доступно \(raceWeeks) полных/частичных тренировочных недель, начиная со следующей календарной недели.
+            В поле weeks верни ровно \(raceWeeks). Оцени, реалистична ли цель за этот срок, и честно укажи ограничения.
+            """
+        } else {
+            dateContext = """
+            Даты соревнования нет. Самостоятельно выбери рекомендуемый срок подготовки от 8 до 52 недель.
+            Не используй сохранённое старое значение срока как основание. Выведи срок из текущей формы, цели и истории.
+            """
+        }
+
+        return """
+        Определи реалистичную продолжительность подготовки бегуна к целевой дистанции. Верни только JSON:
+        {"weeks": 24, "rationale": "Краткое объяснение выбора срока и ограничений."}
+        
+        Профиль:
+        - Целевая дистанция: \(settings.distance) км.
+        - Средний объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км/нед.
+        - Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
+        - Дни тренировок: \(settings.weekdays.sorted()) из 7.
+        - Повышенная усталость: \(settings.tired ? "да" : "нет").
+        - Последние тренировки:\n\(history.isEmpty ? "История отсутствует." : history)
+        \(dateContext)
+        
+        Правила:
+        - Не обещай достижение результата и не выдавай прогноз за гарантию.
+        - Учитывай разницу между текущим уровнем и целевой дистанцией.
+        - Для марафона и ультрадистанций выбирай консервативный срок, если база мала.
+        - Если история короткая или нерегулярная, укажи неопределённость и выбери более осторожный срок.
+        - Не ставь диагнозы и не делай медицинских выводов.
+        """
+    }
+
+    private static func blockPrompt(
+        settings: CoachSettings,
+        engine: CoachEngine,
+        history: String,
+        startWeek: Int,
+        endWeek: Int,
+        schedule: [String: Date],
+        previousWeekVolume: Double,
+        totalWeeks: Int
+    ) -> String {
+        let dayNames = settings.weekdays.sorted().map(weekdayName).joined(separator: ", ")
+        let scheduledDays = (startWeek...endWeek).map { week in
+            let days = settings.weekdays.sorted().compactMap { day -> String? in
+                schedule["\(week)-\(day)"].map { "\(weekdayName(day)) (\($0.formatted(date: .numeric, time: .omitted)))" }
+            }
+            return "Неделя \(week): \(days.joined(separator: ", "))"
+        }.joined(separator: "\n")
+        return """
+        Составь часть индивидуального бегового плана. Верни только JSON:
+        {"workouts":[{"week":1,"weekday":2,"type":"Лёгкий бег","distanceKm":5.0,"explanation":"Краткая цель тренировки.","intervals":null}]}
+        
+        Спортсмен:
+        - Цель: \(settings.distance) км за \(totalWeeks) недель.
+        - Средний объём за 28 дней: \(String(format: "%.1f", engine.baseline)) км/нед.
+        - Самая длинная недавняя пробежка: \(String(format: "%.1f", engine.longest)) км.
+        - Усталость повышена: \(settings.tired ? "да" : "нет").
+        - Доступные дни: \(dayNames).
+        - История:\n\(history.isEmpty ? "нет данных" : history)
+        
+        Сейчас создай только недели \(startWeek)-\(endWeek). Номер week в JSON должен быть абсолютным номером недели плана.
+        Расписание разрешённых тренировочных дней:
+        \(scheduledDays)
+        Предыдущий недельный объём: \(String(format: "%.1f", previousWeekVolume)) км.
+        
+        Правила:
+        1. Ровно одна тренировка на каждый перечисленный день и ни одной на другие даты.
+        2. Чередуй лёгкие, длительные и умеренные качественные тренировки, если текущая база это позволяет.
+        3. Не ставь две интенсивные тренировки подряд и не назначай спринты.
+        4. Делай постепенную прогрессию, разгрузочную неделю примерно каждые 3-4 недели и taper в последние 1-2 недели плана.
+        5. Первая неделя блока не должна резко превышать предыдущий недельный объём; избегай скачков более 15 процентов.
+        6. Длительная пробежка не должна превышать 45 процентов недельного объёма. Ни одна тренировка не должна превышать 45 км.
+        7. При повышенной усталости снизь объём и исключи интенсивные занятия.
+        8. Если текущая база недостаточна для цели, составь базовый план без обещаний готовности к старту.
+        9. Все distanceKm — положительные числа в километрах.
+        10. Для интервальной тренировки укажи intervals с полями warmup, effort, recovery, repetitions, cooldown в секундах. Для остальных intervals должен быть null.
+        11. Не добавляй Markdown, комментарии или поля вне указанной JSON-структуры.
+        """
+    }
+
+    private static func makeSchedule(
+        weeks: Int,
+        weekdays: [Int],
+        firstWeekStart: Date,
+        raceDate: Date?,
+        calendar: Calendar
+    ) -> [String: Date] {
+        var result: [String: Date] = [:]
+        let firstWeekday = calendar.component(.weekday, from: firstWeekStart)
+        for week in 1...weeks {
+            for weekday in weekdays {
+                let offset = (weekday - firstWeekday + 7) % 7
+                guard let date = calendar.date(byAdding: .day, value: (week - 1) * 7 + offset, to: firstWeekStart) else { continue }
+                if let raceDate, date > calendar.startOfDay(for: raceDate) { continue }
+                result["\(week)-\(weekday)"] = date
+            }
+        }
+        return result
+    }
+
+    private static func decodeDuration(_ raw: String) throws -> AIDurationEnvelope {
+        guard let data = jsonData(from: raw),
+              let value = try? JSONDecoder().decode(AIDurationEnvelope.self, from: data),
+              !value.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CoachAIError.invalidDuration
+        }
+        return value
+    }
+
+    private static func decodeBlock(
+        _ raw: String,
+        startWeek: Int,
+        endWeek: Int,
+        schedule: [String: Date],
+        settings: CoachSettings,
+        previousWeekVolume: Double,
+        calendar: Calendar
+    ) throws -> (workouts: [CoachWorkout], lastWeekVolume: Double) {
+        guard let data = jsonData(from: raw),
+              let decoded = try? JSONDecoder().decode(AIPlanEnvelope.self, from: data) else {
             throw CoachAIError.invalidResponse
         }
-        let data = Data(raw[first...last].utf8)
-        let decoded: AIPlanEnvelope
-        do { decoded = try JSONDecoder().decode(AIPlanEnvelope.self, from: data) }
-        catch { throw CoachAIError.invalidResponse }
+        let allowedKeys = Set(schedule.keys.filter { key in
+            guard let week = Int(key.split(separator: "-").first ?? "") else { return false }
+            return (startWeek...endWeek).contains(week)
+        })
+        guard decoded.workouts.count == allowedKeys.count else { throw CoachAIError.incompletePlan }
 
-        let expected = settings.weeks * settings.weekdays.count
-        guard decoded.workouts.count == expected else { throw CoachAIError.incompletePlan }
         var seen = Set<String>()
         var weeklyTotals: [Int: Double] = [:]
         var weeklyLongest: [Int: Double] = [:]
+        var qualityDays: [Date] = []
+        var result: [CoachWorkout] = []
+
         for item in decoded.workouts {
-            guard (1...settings.weeks).contains(item.week),
+            let key = "\(item.week)-\(item.weekday)"
+            guard (startWeek...endWeek).contains(item.week),
                   settings.weekdays.contains(item.weekday),
-                  item.distanceKm.isFinite, (1...45).contains(item.distanceKm),
+                  allowedKeys.contains(key),
+                  seen.insert(key).inserted,
+                  item.distanceKm.isFinite, (0.5...45).contains(item.distanceKm),
                   !item.type.isEmpty, !item.explanation.isEmpty else {
                 throw CoachAIError.unsafePlan
             }
-            let key = "\(item.week)-\(item.weekday)"
-            guard seen.insert(key).inserted else { throw CoachAIError.incompletePlan }
+
             weeklyTotals[item.week, default: 0] += item.distanceKm
             weeklyLongest[item.week] = max(weeklyLongest[item.week] ?? 0, item.distanceKm)
+            if item.intervals != nil || item.type.localizedCaseInsensitiveContains("темп") ||
+                item.type.localizedCaseInsensitiveContains("интервал") {
+                if let date = schedule[key] { qualityDays.append(date) }
+            }
+
             if let interval = item.intervals {
                 guard (0...1800).contains(interval.warmup),
                       (15...1800).contains(interval.effort),
@@ -165,31 +395,53 @@ final class CoachAIManager: ObservableObject {
                     throw CoachAIError.unsafePlan
                 }
             }
-        }
-        guard seen.count == expected else { throw CoachAIError.incompletePlan }
-        var peak = baseline
-        for week in 1...settings.weeks {
-            let total = weeklyTotals[week] ?? 0
-            guard total > 0, total <= max(baseline * 1.2, baseline + 5),
-                  total <= peak * 1.2,
-                  (weeklyLongest[week] ?? 0) <= total * 0.5 else {
-                throw CoachAIError.unsafePlan
-            }
-            peak = max(peak, total)
-        }
 
-        let calendar = Calendar.current
-        let firstWeek = calendar.dateInterval(of: .weekOfYear, for: calendar.startOfDay(for: startDate))?.start ?? calendar.startOfDay(for: startDate)
-        return decoded.workouts.sorted {
-            ($0.week, $0.weekday) < ($1.week, $1.weekday)
-        }.compactMap { item in
-            let weekdayOffset = (item.weekday - calendar.component(.weekday, from: firstWeek) + 7) % 7
-            guard let date = calendar.date(byAdding: .day, value: (item.week - 1) * 7 + weekdayOffset, to: firstWeek) else { return nil }
+            guard let date = schedule[key] else { throw CoachAIError.incompletePlan }
             let intervals = item.intervals.map {
                 IntervalPlan(enabled: true, warmup: $0.warmup, effort: $0.effort, recovery: $0.recovery, repetitions: $0.repetitions, cooldown: $0.cooldown)
             } ?? IntervalPlan()
-            return CoachWorkout(day: date, title: item.type, kilometers: item.distanceKm, explanation: item.explanation, intervals: intervals)
+            result.append(CoachWorkout(day: date, title: item.type, kilometers: item.distanceKm, explanation: item.explanation, intervals: intervals))
         }
+
+        guard seen == allowedKeys else { throw CoachAIError.incompletePlan }
+        var previousVolume = previousWeekVolume
+        for week in startWeek...endWeek {
+            let total = weeklyTotals[week] ?? 0
+            let longest = weeklyLongest[week] ?? 0
+            guard total > 0,
+                  total <= max(previousVolume * 1.15, previousVolume + 2),
+                  longest <= total * 0.45 else {
+                throw CoachAIError.unsafePlan
+            }
+            previousVolume = total
+        }
+
+        let sortedQuality = qualityDays.sorted()
+        if sortedQuality.count > 2 { throw CoachAIError.unsafePlan }
+        for index in 1..<sortedQuality.count {
+            let days = calendar.dateComponents([.day], from: sortedQuality[index - 1], to: sortedQuality[index]).day ?? 99
+            if days <= 1 { throw CoachAIError.unsafePlan }
+        }
+        return (result, previousVolume)
+    }
+
+    private static func jsonData(from raw: String) -> Data? {
+        let cleaned = cleanModelOutput(raw)
+        guard let first = cleaned.firstIndex(of: "{"),
+              let last = cleaned.lastIndex(of: "}"),
+              first <= last else { return nil }
+        return Data(cleaned[first...last].utf8)
+    }
+
+    private static func cleanModelOutput(_ raw: String) -> String {
+        var value = raw
+        if let end = value.range(of: "</think>") {
+            value = String(value[end.upperBound...])
+        }
+        value = value.replacingOccurrences(of: "<think>", with: "")
+            .replacingOccurrences(of: "</think>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value
     }
 
     private static func weekdayName(_ value: Int) -> String {
@@ -206,10 +458,18 @@ final class CoachAIManager: ObservableObject {
     }
 
     private static let chatSystemPrompt = """
-    Ты локальный ИИ-помощник RunTracker по любительскому бегу. Отвечай по-русски, конкретно и без выдуманных данных. Не ставь диагнозы, не назначай лекарства и не обещай готовность к старту. При боли рекомендуй остановить нагрузку и обратиться за медицинской оценкой при необходимости. Различай фактические данные тренировок и предположения.
+    Ты Vento Coach внутри RunTracker — специализированный помощник по любительскому бегу и подготовке к длинным дистанциям. Отвечай по-русски, понятно и предметно. Используй только переданные данные спортсмена; не выдумывай пульс, темп или историю. Отделяй факты от предположений. Не ставь диагнозы, не назначай лекарства и не обещай готовность к старту. Не предлагай менять тренировочный план без явного запроса пользователя. При новой или усиливающейся боли не рекомендуй бег через боль и предложи приостановить нагрузку и получить медицинскую оценку.
+    """
+
+    private static let planSystemPrompt = """
+    Ты Vento Coach — осторожный специалист по любительской беговой подготовке. Работаешь только с данными, переданными приложением. Не выдумывай историю, пульсовые зоны или медицинские факты. Для структурированных запросов возвращай только требуемый JSON. Не ставь диагнозы и не обещай спортивный результат. Предлагай консервативную нагрузку, дни отдыха и постепенную прогрессию.
     """
 }
 
+private struct AIDurationEnvelope: Decodable {
+    let weeks: Int
+    let rationale: String
+}
 private struct AIPlanEnvelope: Decodable {
     let workouts: [AIWorkout]
 }
@@ -231,9 +491,14 @@ private struct AIInterval: Decodable {
 
 enum CoachAIError: LocalizedError {
     case modelNotInstalled
+    case modelSizeMismatch
+    case modelChecksumMismatch
     case pain
     case missingBase
-    case tooFewDays
+    case invalidTrainingDays
+    case invalidDuration
+    case targetTooSoon
+    case targetTooFar
     case invalidResponse
     case incompletePlan
     case unsafePlan
@@ -241,12 +506,27 @@ enum CoachAIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelNotInstalled: "Сначала загрузи модель ИИ."
+        case .modelSizeMismatch: "Размер скачанной модели не совпадает с опубликованным файлом. Удали загрузку и попробуй снова."
+        case .modelChecksumMismatch: "Проверка целостности модели не пройдена. Файл удалён, попробуй скачать заново."
         case .pain: "При новой или усиливающейся боли генерация плана заблокирована."
         case .missingBase: "Недостаточно данных. Запиши пробежки или укажи базовый недельный километраж."
-        case .tooFewDays: "Выбери минимум два тренировочных дня."
+        case .invalidTrainingDays: "Выбери от двух до шести тренировочных дней в неделю."
+        case .invalidDuration: "ИИ не смог определить реалистичный срок подготовки. Проверь цель и попробуй ещё раз."
+        case .targetTooSoon: "До старта меньше четырёх недель. Составлять новый план на такую короткую подготовку небезопасно."
+        case .targetTooFar: "Дата старта дальше чем через год. Выбери более близкую дату или пока доверь ИИ определить базовый срок."
         case .invalidResponse: "ИИ вернул ответ в неверном формате. Попробуй ещё раз."
-        case .incompletePlan: "ИИ создал неполный план. Попробуй ещё раз или сократи срок подготовки."
-        case .unsafePlan: "План не прошёл проверку безопасности по объёму или интервалам. Попробуй ещё раз."
+        case .incompletePlan: "ИИ создал неполный план. Попробуй ещё раз."
+        case .unsafePlan: "План не прошёл проверку ограничений нагрузки. Попробуй ещё раз."
         }
     }
+}
+
+private func sha256File(at url: URL) throws -> String {
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    var hasher = SHA256()
+    while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
+        hasher.update(data: chunk)
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
