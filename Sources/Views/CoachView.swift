@@ -12,6 +12,7 @@ struct CoachView: View {
     @State private var week = 0
     @State private var isGeneratingPlan = false
     @State private var generationError: String?
+    @State private var durationRationale: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var engine: CoachEngine { CoachEngine(settings: settings, runs: runs) }
     private var weekPlan: [CoachWorkout] {
@@ -46,7 +47,28 @@ struct CoachView: View {
             plan = []
             week = 0
             generationError = nil
+            durationRationale = nil
         }
+    }
+
+    private var hasRaceDate: Binding<Bool> {
+        Binding(
+            get: { settings.raceDate != nil },
+            set: { enabled in
+                if enabled {
+                    settings.raceDate = Calendar.current.date(byAdding: .weekOfYear, value: 24, to: Date()) ?? Date()
+                } else {
+                    settings.raceDate = nil
+                }
+            }
+        )
+    }
+
+    private var raceDateBinding: Binding<Date> {
+        Binding(
+            get: { settings.raceDate ?? Calendar.current.date(byAdding: .weekOfYear, value: 24, to: Date()) ?? Date() },
+            set: { settings.raceDate = $0 }
+        )
     }
 
     private var hero: some View {
@@ -71,12 +93,12 @@ struct CoachView: View {
     private var modelSetup: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("ИИ-тренер заблокирован", systemImage: "lock.fill").font(.headline)
-            Text("Скачай модель один раз. После установки генерация программ и общение с тренером будут работать непосредственно на iPhone, без интернета и подписки.")
+            Text("Скачай специализированную модель Vento Coach один раз. После установки анализ пробежек, генерация планов и общение с тренером будут работать непосредственно на iPhone, без обязательного интернета и подписки.")
                 .font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Image(systemName: "cpu").font(.title2).foregroundStyle(Color.runAccent)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Qwen 2.5 · 1.5B").font(.headline)
+                    Text(ai.modelDisplayName).font(.headline)
                     Text(ai.modelSizeDescription).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -114,7 +136,14 @@ struct CoachView: View {
                     Text(String(format: "%g км", $0)).tag($0)
                 }
             }.pickerStyle(.menu)
-            Stepper("Срок: \(settings.weeks) нед.", value: $settings.weeks, in: 4...52, step: 2)
+            Toggle("У меня уже есть дата старта", isOn: hasRaceDate)
+                .tint(.runAccent)
+            if settings.raceDate != nil {
+                DatePicker("Дата соревнования", selection: raceDateBinding, in: Date()..., displayedComponents: .date)
+            } else {
+                Text("Срок подготовки определит ИИ по твоей цели и истории пробежек.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if engine.recentWeekly == 0 {
                 Stepper("Привычный объём: \(Int(settings.baseline)) км/нед", value: $settings.baseline, in: 0...200, step: 5)
             }
@@ -131,8 +160,11 @@ struct CoachView: View {
                             .background(chosen ? Color.runAccent : Color.secondary.opacity(0.1), in: Capsule())
                             .foregroundStyle(chosen ? Color.black : Color.primary)
                     }.buttonStyle(.plain)
+                        .disabled(!chosen && settings.weekdays.count >= 6)
                 }
             }
+            Text("Выбери от двух до шести дней. Остальные дни останутся днями восстановления.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("Повышенная усталость", isOn: $settings.tired).tint(.green)
             Toggle("Новая или усиливающаяся боль", isOn: $settings.pain).tint(.green)
             if let warning = engine.warning {
@@ -147,7 +179,10 @@ struct CoachView: View {
                     do {
                         let generated = try await ai.generatePlan(settings: settings, runs: runs)
                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8)) {
-                            plan = generated
+                            plan = generated.workouts
+                            settings.weeks = generated.weeks
+                            settings.save()
+                            durationRationale = generated.durationRationale
                             week = 0
                             generation += 1
                         }
@@ -166,7 +201,8 @@ struct CoachView: View {
             .disabled(isGeneratingPlan || tracking || settings.pain || engine.baseline <= 0 || settings.weekdays.count < 2)
             .changeEffect(.shine(duration: 0.8), value: generation, isEnabled: !reduceMotion)
             if isGeneratingPlan {
-                Text("План формируется локальной нейросетью. Это может занять несколько минут.")
+                ProgressView(value: ai.planProgress).tint(.runAccent)
+                Text("Vento Coach формирует план блоками и проверяет нагрузку. \(Int(ai.planProgress * 100))%")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -175,6 +211,14 @@ struct CoachView: View {
 
     private var generatedPlan: some View {
         VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Срок определил ИИ: \(settings.weeks) недель").font(.headline)
+                if let durationRationale {
+                    Text(durationRationale).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.runAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
             HStack {
                 Button { week = max(0, week - 1) } label: { Image(systemName: "chevron.left") }
                     .disabled(week == 0)
