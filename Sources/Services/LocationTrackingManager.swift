@@ -13,6 +13,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     private let voice = KilometerVoice()
     private var announcedKilometer = 0
+    private var rejectedFix: RoutePoint?
+    private var workoutID = UUID()
 
 
     private let locationManager = CLLocationManager()
@@ -82,6 +84,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
 
         isPaused = false
+        rejectedFix = nil
         isRecoveredSession = false
         activeSegmentStartedAt = Date()
 
@@ -90,20 +93,28 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         saveCheckpoint()
     }
 
-    func finish() -> RunRecord? {
+    func finish(save: (RunRecord) -> Bool) -> RunRecord? {
         guard isTracking else { return nil }
         refreshElapsed()
         locationManager.stopUpdatingLocation()
         locationManager.allowsBackgroundLocationUpdates = false
 
         let record = RunRecord(
-            id: UUID(),
+            id: workoutID,
             startedAt: workoutStartedAt ?? Date(),
             duration: elapsedSeconds,
             distanceMeters: distanceMeters,
             points: points
         )
 
+        guard save(record) else {
+            accumulatedSeconds = elapsedSeconds
+            activeSegmentStartedAt = nil
+            isPaused = true
+            voice.stop()
+            saveCheckpoint()
+            return nil
+        }
         voice.stop()
 
         isTracking = false
@@ -131,17 +142,14 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     func currentPaceSecondsPerKilometer() -> Double? {
         let cutoff = Date().addingTimeInterval(-30)
-        let recent = points.filter { $0.timestamp >= cutoff }
+        guard isTracking, !isPaused else { return nil }
+        let recent = Array(points.reversed().prefix(while: { $0.timestamp >= cutoff && $0.timestamp >= (activeSegmentStartedAt ?? .distantFuture) }).reversed())
         guard recent.count >= 2,
               let first = recent.first,
               let last = recent.last else { return nil }
 
         var recentDistance: CLLocationDistance = 0
         for index in 1..<recent.count {
-            let previous = CLLocation(latitude: recent[index - 1].latitude,
-                                       longitude: recent[index - 1].longitude)
-            let current = CLLocation(latitude: recent[index].latitude,
-                                      longitude: recent[index].longitude)
             recentDistance += recent[index].distanceFromPreviousMeters ?? 0
         }
 
@@ -156,6 +164,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private func beginTracking() {
         pendingStart = false
         points = []
+        workoutID = UUID()
+        rejectedFix = nil
         announcedKilometer = 0
         distanceMeters = 0
         elapsedSeconds = 0
@@ -179,6 +189,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             return
         }
 
+        workoutID = snapshot.workoutID ?? UUID()
         workoutStartedAt = snapshot.startedAt
         elapsedSeconds = snapshot.elapsedSeconds
         accumulatedSeconds = snapshot.elapsedSeconds
@@ -194,6 +205,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private func saveCheckpoint() {
         guard isTracking, let startedAt = workoutStartedAt else { return }
         let snapshot = ActiveRunSnapshot(
+            workoutID: workoutID,
             startedAt: startedAt,
             elapsedSeconds: elapsedSeconds,
             distanceMeters: distanceMeters,
@@ -259,6 +271,7 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         for point in newPoints.sorted(by: { $0.timestamp < $1.timestamp }) {
             guard point.horizontalAccuracy >= 0,
                   point.horizontalAccuracy <= 25,
+                  point.timestamp <= Date().addingTimeInterval(2),
                   point.timestamp >= (activeSegmentStartedAt ?? .distantPast) else { continue }
 
             let elapsedAtFix: TimeInterval
@@ -277,11 +290,22 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                                                   longitude: point.longitude)
                 let measuredDistance = currentLocation.distance(from: previousLocation)
 
-                // Skip an implausible GPS jump; the next fix becomes the new distance baseline.
                 let dt = point.timestamp.timeIntervalSince(previous.timestamp)
-                if previous.timestamp >= (activeSegmentStartedAt ?? .distantPast) && measuredDistance > max(2, min(5, point.horizontalAccuracy * 0.25)) && measuredDistance / dt <= 9 {
-                    segmentDistance = measuredDistance
-                    distanceMeters += measuredDistance
+                if previous.timestamp >= (activeSegmentStartedAt ?? .distantPast) {
+                    if measuredDistance / dt > 9 || dt > 30 {
+                        if let candidate = rejectedFix {
+                            let candidateLocation = CLLocation(latitude: candidate.latitude, longitude: candidate.longitude)
+                            let gap = point.timestamp.timeIntervalSince(candidate.timestamp)
+                            if gap > 0 && gap <= 15 && currentLocation.distance(from: candidateLocation) / gap <= 9 {
+                                rejectedFix = nil
+                            } else { rejectedFix = point; continue }
+                        } else { rejectedFix = point; continue }
+                    } else {
+                        rejectedFix = nil
+                        guard measuredDistance > max(2, min(5, point.horizontalAccuracy * 0.25)) else { continue }
+                        segmentDistance = measuredDistance
+                        distanceMeters += measuredDistance
+                    }
                 }
             }
 
@@ -303,7 +327,6 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
 
         if didAddPoint {
             refreshElapsed()
-            saveCheckpoint()
         }
     }
 }
