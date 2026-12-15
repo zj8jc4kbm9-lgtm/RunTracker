@@ -4,6 +4,9 @@ options:
   deploymentTarget:
     iOS: "17.0"
 packages:
+  Pow:
+    url: https://github.com/EmergeTools/Pow
+    exactVersion: 1.0.5
   MapLibre:
     url: https://github.com/maplibre/maplibre-gl-native-distribution
     exactVersion: 6.10.0
@@ -14,6 +17,7 @@ targets:
     sources: [Sources]
     dependencies:
       - package: MapLibre
+      - package: Pow
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app
