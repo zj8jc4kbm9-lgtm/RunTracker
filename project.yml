@@ -8,7 +8,7 @@ packages:
     path: Packages/VentoRuntime
   Pow:
     url: https://github.com/EmergeTools/Pow
-    exactVersion: 1.0.5
+    exactVersion: 1.0.6
   MapLibre:
     url: https://github.com/maplibre/maplibre-gl-native-distribution
     exactVersion: 6.10.0
