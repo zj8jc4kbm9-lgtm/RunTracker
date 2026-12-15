@@ -4,22 +4,40 @@ struct Club:Identifiable {
  let id:Int;let name:String;let city:String;let tag:String;let color:UInt32;let power:Int
 }
 let clubs:[Club] = [
-.init(id:0,name:"Brooklyn Kings",city:"New York",tag:"BRK",color:0x5474DB,power:78),
-.init(id:1,name:"Miami Waves",city:"Miami",tag:"MIA",color:0xEF6D87,power:82),
-.init(id:2,name:"Chicago Bullsides",city:"Chicago",tag:"CHI",color:0xE74B4B,power:85),
-.init(id:3,name:"Boston Emeralds",city:"Boston",tag:"BOS",color:0x35AD80,power:89),
-.init(id:4,name:"Los Angeles Suns",city:"Los Angeles",tag:"LAS",color:0xEAB449,power:87),
-.init(id:5,name:"Seattle Stormers",city:"Seattle",tag:"SEA",color:0x30A9B6,power:75),
-.init(id:6,name:"Denver Peaks",city:"Denver",tag:"DEN",color:0x9186E8,power:84),
-.init(id:7,name:"Dallas Outlaws",city:"Dallas",tag:"DAL",color:0x5C91CC,power:81),
-.init(id:8,name:"Phoenix Heat",city:"Phoenix",tag:"PHX",color:0xEF8045,power:79),
-.init(id:9,name:"Detroit Motors",city:"Detroit",tag:"DET",color:0x6683A0,power:73),
-.init(id:10,name:"Atlanta Flight",city:"Atlanta",tag:"ATL",color:0xD96592,power:77),
-.init(id:11,name:"Portland Pines",city:"Portland",tag:"POR",color:0x5E9F78,power:76)]
+.init(id:0,name:"Atlanta Hawks",city:"Atlanta",tag:"ATL",color:0xe03a3e,power:79),
+.init(id:1,name:"Boston Celtics",city:"Boston",tag:"BOS",color:0x7a33,power:87),
+.init(id:2,name:"Brooklyn Nets",city:"Brooklyn",tag:"BKN",color:0x555555,power:74),
+.init(id:3,name:"Charlotte Hornets",city:"Charlotte",tag:"CHA",color:0x788c,power:76),
+.init(id:4,name:"Chicago Bulls",city:"Chicago",tag:"CHI",color:0xce1141,power:79),
+.init(id:5,name:"Cleveland Cavaliers",city:"Cleveland",tag:"CLE",color:0x860038,power:88),
+.init(id:6,name:"Dallas Mavericks",city:"Dallas",tag:"DAL",color:0x538c,power:84),
+.init(id:7,name:"Denver Nuggets",city:"Denver",tag:"DEN",color:0xfec524,power:90),
+.init(id:8,name:"Detroit Pistons",city:"Detroit",tag:"DET",color:0xc8102e,power:84),
+.init(id:9,name:"Golden State Warriors",city:"San Francisco",tag:"GSW",color:0x1d428a,power:84),
+.init(id:10,name:"Houston Rockets",city:"Houston",tag:"HOU",color:0xce1141,power:86),
+.init(id:11,name:"Indiana Pacers",city:"Indianapolis",tag:"IND",color:0xfdbb30,power:84),
+.init(id:12,name:"Los Angeles Clippers",city:"Los Angeles",tag:"LAC",color:0xc8102e,power:81),
+.init(id:13,name:"Los Angeles Lakers",city:"Los Angeles",tag:"LAL",color:0x552583,power:89),
+.init(id:14,name:"Memphis Grizzlies",city:"Memphis",tag:"MEM",color:0x5d76a9,power:80),
+.init(id:15,name:"Miami Heat",city:"Miami",tag:"MIA",color:0x98002e,power:81),
+.init(id:16,name:"Milwaukee Bucks",city:"Milwaukee",tag:"MIL",color:0x471b,power:86),
+.init(id:17,name:"Minnesota Timberwolves",city:"Minneapolis",tag:"MIN",color:0x236192,power:86),
+.init(id:18,name:"New Orleans Pelicans",city:"New Orleans",tag:"NOP",color:0x85714d,power:77),
+.init(id:19,name:"New York Knicks",city:"New York",tag:"NYK",color:0xf58426,power:91),
+.init(id:20,name:"Oklahoma City Thunder",city:"Oklahoma City",tag:"OKC",color:0x7ac1,power:93),
+.init(id:21,name:"Orlando Magic",city:"Orlando",tag:"ORL",color:0x77c0,power:84),
+.init(id:22,name:"Philadelphia 76ers",city:"Philadelphia",tag:"PHI",color:0x6bb6,power:83),
+.init(id:23,name:"Phoenix Suns",city:"Phoenix",tag:"PHX",color:0xe56020,power:80),
+.init(id:24,name:"Portland Trail Blazers",city:"Portland",tag:"POR",color:0xe03a3e,power:76),
+.init(id:25,name:"Sacramento Kings",city:"Sacramento",tag:"SAC",color:0x5a2d81,power:80),
+.init(id:26,name:"San Antonio Spurs",city:"San Antonio",tag:"SAS",color:0x8b99a3,power:89),
+.init(id:27,name:"Toronto Raptors",city:"Toronto",tag:"TOR",color:0xce1141,power:78),
+.init(id:28,name:"Utah Jazz",city:"Salt Lake City",tag:"UTA",color:0x6c4ab6,power:75),
+.init(id:29,name:"Washington Wizards",city:"Washington",tag:"WAS",color:0x2b5c,power:73)]
 let firstNames=["James","Marcus","Jayden","Andre","Darius","Malik","Isaiah","Noah","Luka","Theo","Ethan","Jordan","Victor","Jalen","Tyler","Chris","Aaron","Nico","Dante","Owen"]
 let lastNames=["Carter","Reed","Walker","Brooks","Hayes","Cole","Mitchell","Miller","Parker","Young","Bennett","King","Wright","Scott","Green","Hill","Stone","Lewis","Foster","Banks"]
 struct Athlete:Identifiable,Codable {
- var id=UUID();var name:String;var role:Int;var age:Int;var rating:Int;var potential:Int;var energy:Int=100;var contract:Int=3
+ var id=UUID();var name:String;var role:Int;var age:Int;var rating:Int;var potential:Int;var energy:Int=100;var contract:Int=3;var height:Int=198;var shooting:Int=70;var three:Int=70;var speed:Int=70;var defense:Int=70;var passing:Int=70;var rebound:Int=70
  var price:Int { max(100,Int(pow(Double(max(40,rating)-35),2)*2.1)) }
  static func make(_ role:Int,_ power:Int)->Athlete {
  let rating=max(48,min(96,power+Int.random(in:-9...6)))
@@ -29,7 +47,7 @@ struct Athlete:Identifiable,Codable {
 }
 struct Result:Codable,Identifiable {var id=UUID();var opponent:Int;var us:Int;var them:Int;var season:Int}
 struct CareerSave:Codable {
- var club=0;var season=1;var round=0;var budget=4500;var roster:[Athlete]=[];var market:[Athlete]=[];var wins=[Int](repeating:0,count:12);var losses=[Int](repeating:0,count:12);var results:[Result]=[];var trophies=0;var tactic=0;var started=false;var training=0;var playoffRound=0;var champion=false
+ var club=0;var season=1;var round=0;var budget=4500;var roster:[Athlete]=[];var market:[Athlete]=[];var wins=[Int](repeating:0,count:30);var losses=[Int](repeating:0,count:30);var results:[Result]=[];var trophies=0;var tactic=0;var started=false;var training=0;var playoffRound=0;var champion=false
 }
 struct Fixture {let opponent:Int;var us:Int;var them:Int;var moments:Int=0;var possession=true}
 @MainActor final class Career:ObservableObject {
@@ -40,15 +58,15 @@ struct Fixture {let opponent:Int;var us:Int;var them:Int;var moments:Int=0;var p
  init(){if let d=UserDefaults.standard.data(forKey:key),let v=try? JSONDecoder().decode(CareerSave.self,from:d){s=v}}
  var team:Club {clubs[s.club]}
  var strength:Int {let players=s.roster.prefix(5);return players.isEmpty ? team.power : players.reduce(0){$0+$1.rating-max(0,70-$1.energy)/5}/players.count}
- var opponents:[Int] {let list=clubs.map(\.id).filter{$0 != s.club};return list+Array(list.reversed())}
+ var opponents:[Int] {let list=clubs.map(\.id).filter{$0 != s.club};return list+Array(list.reversed())+Array(list.prefix(24))}
  var standings:[Club] {clubs.sorted{a,b in s.wins[a.id]==s.wins[b.id] ? a.power>b.power:s.wins[a.id]>s.wins[b.id]}}
- var next:Int {if s.round<22{return opponents[s.round]};let other=standings.filter{$0.id != s.club};return other[min(max(0,2-s.playoffRound),other.count-1)].id}
- var stage:String {s.round<22 ? "Тур \(s.round+1) / 22": ["Полуфинал","Финал","Финал завершён"][min(2,s.playoffRound)]}
- func start(_ club:Int){s=CareerSave();s.club=club;s.started=true;s.roster=(0..<9).map{Athlete.make($0%5,clubs[club].power)};refreshMarket();save()}
- func refreshMarket(){s.market=(0..<8).map{Athlete.make($0%5,Int.random(in:65...86))}}
+ var next:Int {if s.round<82{return opponents[s.round]};let other=standings.filter{$0.id != s.club};return other[min(max(0,2-s.playoffRound),other.count-1)].id}
+ var stage:String {s.round<82 ? "Тур \(s.round+1) / 82": ["Полуфинал","Финал","Финал завершён"][min(2,s.playoffRound)]}
+ func start(_ club:Int){s=CareerSave();s.club=club;s.started=true;s.roster=NBAData.roster(club);if s.roster.count<5 {s.roster=(0..<9).map{Athlete.make($0%5,clubs[club].power)}};refreshMarket();save()}
+ func refreshMarket(){s.market=NBAData.market(excluding:s.roster,club:s.club,season:s.season)}
  func begin(){
  guard fixture==nil else{return}
- if s.round>=22 && (s.playoffRound>=2 || !standings.prefix(4).contains(where:{$0.id==s.club}) || (s.playoffRound==1 && !s.champion)){newSeason();return}
+ if s.round>=82 && (s.playoffRound>=2 || !standings.prefix(4).contains(where:{$0.id==s.club}) || (s.playoffRound==1 && !s.champion)){newSeason();return}
  let opponent=next
  let delta=(strength-clubs[opponent].power)/3
  fixture=Fixture(opponent:opponent,us:70+Int.random(in:0...15)+delta,them:70+Int.random(in:0...15),possession:true)
@@ -63,7 +81,7 @@ struct Fixture {let opponent:Int;var us:Int;var them:Int;var moments:Int=0;var p
  func finish(_ f:Fixture){
  let win=f.us>f.them
  s.results.insert(Result(opponent:f.opponent,us:f.us,them:f.them,season:s.season),at:0)
- if s.round<22 {
+ if s.round<82 {
  s.wins[win ? s.club:f.opponent]+=1;s.losses[win ? f.opponent:s.club]+=1
  var rest=clubs.map(\.id).filter{$0 != s.club && $0 != f.opponent}.shuffled()
  while rest.count>=2 {let a=rest.removeLast(),b=rest.removeLast();let w=Int.random(in:0...100)<50+(clubs[a].power-clubs[b].power) ? a:b;s.wins[w]+=1;s.losses[w==a ? b:a]+=1}
@@ -74,7 +92,7 @@ struct Fixture {let opponent:Int;var us:Int;var them:Int;var moments:Int=0;var p
  notice=win ? "Победа! +320 тыс.":"Матч завершён +180 тыс.";fixture=nil;save()
  }
  func newSeason(){
- s.season+=1;s.round=0;s.playoffRound=0;s.champion=false;s.wins=Array(repeating:0,count:12);s.losses=Array(repeating:0,count:12);s.training=0
+ s.season+=1;s.round=0;s.playoffRound=0;s.champion=false;s.wins=Array(repeating:0,count:30);s.losses=Array(repeating:0,count:30);s.training=0
  for i in s.roster.indices {s.roster[i].age+=1;s.roster[i].contract-=1;s.roster[i].energy=100;if s.roster[i].age>33{s.roster[i].rating=max(48,s.roster[i].rating-2)}}
  s.roster.removeAll{$0.contract<=0};while s.roster.count<8{s.roster.append(Athlete.make(s.roster.count%5,65))}
  s.budget+=1200;refreshMarket();save()
