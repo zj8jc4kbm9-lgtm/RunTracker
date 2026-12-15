@@ -10,7 +10,8 @@ struct CoachWorkout: Codable, Identifiable {
 }
 struct CoachSettings: Codable, Equatable {
     var distance = 60.0
-    var weeks = 24
+    var weeks = 24 // Last duration recommended by the AI; no longer user-selected.
+    var raceDate: Date? = nil
     var weekdays = [3, 5, 7]
     var baseline = 0.0
     var tired = false
@@ -21,6 +22,12 @@ struct CoachSettings: Codable, Equatable {
     }
     func save() { if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: "coachSettings") } }
 }
+struct CoachPlanResult {
+    let weeks: Int
+    let durationRationale: String
+    let workouts: [CoachWorkout]
+}
+
 struct CoachEngine {
     let settings: CoachSettings
     let runs: [RunRecord]
