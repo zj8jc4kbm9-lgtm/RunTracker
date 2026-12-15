@@ -29,7 +29,7 @@ actor VentoInference {
         }
         guard let handle else { throw VentoRuntimeError(message: "Модель не загружена.") }
         var error: UnsafeMutablePointer<CChar>?
-        let result = prompt.withCString { vento_generate(handle, $0, json ? 1 : 0, json ? 3000 : 768, &error) }
+        let result = prompt.withCString { vento_generate(handle, $0, json ? 1 : 0, json ? 3000 : 1024, &error) }
         defer {
             if let result { vento_free_string(result) }
             if let error { vento_free_string(error) }
@@ -77,7 +77,7 @@ final class CoachLocalSession {
     }
 
     func respond(to text: String) async throws -> String {
-        let recent = Array(messages.dropFirst().suffix(4))
+        let recent = Array(messages.dropFirst().suffix(6))
         let history = json ? Array(messages.prefix(1)) : Array(messages.prefix(1)) + recent
         let request = (history + [.user(text)]).map(\.formatted).joined()
             + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
