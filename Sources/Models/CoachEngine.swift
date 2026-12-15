@@ -44,7 +44,7 @@ struct CoachEngine {
     var warning: String? {
         if settings.pain { return "При новой или усиливающейся боли тренировки не назначаются. Оцени состояние и при необходимости обратись к врачу." }
         if baseline <= 0 { return "Добавь историю пробежек или укажи привычный недельный километраж." }
-        if settings.weekdays.count < 2 { return "Выбери минимум два тренировочных дня." }
+        if settings.weekdays.count < 2 || settings.weekdays.count > 6 { return "Выбери от двух до шести тренировочных дней." }
         if settings.distance >= 42 && baseline < 25 { return "Текущая база может быть недостаточной для длинной дистанции. ИИ должен предложить осторожный базовый план, но это не гарантирует готовность к старту." }
         return nil
     }
