@@ -1,5 +1,6 @@
 import SwiftUI
 
+@MainActor
 struct VoiceSettingsView: View {
     @AppStorage("kilometerVoiceEnabled") private var voiceEnabled = true
     @AppStorage("distanceVoiceIntervalMeters") private var distanceIntervalMeters = 1_000
