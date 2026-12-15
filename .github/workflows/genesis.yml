@@ -1,0 +1,27 @@
+name: Genesis iOS
+on:
+  push:
+    branches: [genesis-game]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Genesis
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned game
+        run: xcodebuild -project Genesis.xcodeproj -scheme Genesis -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/GenesisBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/GenesisBuild/Build/Products/Release-iphoneos/Genesis.app" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Genesis-1.0.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Genesis-IPA
+          path: Genesis/Genesis-1.0.ipa
+          retention-days: 14
