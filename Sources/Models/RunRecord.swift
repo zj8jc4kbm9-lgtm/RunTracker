@@ -273,10 +273,11 @@ struct RunRecord: Codable, Identifiable {
         guard (cumulativeDistances.last ?? 0) >= targetDistance else { return nil }
 
         var bestTime: TimeInterval?
+        var endIndex = 1
         for startIndex in 0..<(points.count - 1) {
             guard let startTime = points[startIndex].elapsedSeconds else { continue }
             let target = cumulativeDistances[startIndex] + targetDistance
-            var endIndex = startIndex + 1
+            endIndex = max(endIndex, startIndex + 1)
 
             while endIndex < points.count && cumulativeDistances[endIndex] < target {
                 endIndex += 1
@@ -304,6 +305,7 @@ struct RunRecord: Codable, Identifiable {
 /// A checkpoint is written locally while a run is in progress.
 /// If iOS terminates the app, the user can recover the recorded part.
 struct ActiveRunSnapshot: Codable {
+    let workoutID: UUID?
     let startedAt: Date
     let elapsedSeconds: TimeInterval
     let distanceMeters: Double
