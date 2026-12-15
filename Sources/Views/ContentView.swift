@@ -22,6 +22,9 @@ struct ContentView: View {
     @State private var recordsExpanded = false
     @State private var finishCount = 0
     @State private var completedRun: RunRecord?
+    @State private var confirmFinish = false
+    @AppStorage("targetPaceSeconds") private var targetPace = 0
+    @State private var showPaceSettings = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -82,6 +85,48 @@ struct ContentView: View {
         }
     }
 
+    private var paceCoach: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Целевой темп", systemImage: "speedometer").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(targetPace > 0 ? Self.paceString(Double(targetPace)) + " /км" : "Настроить") { showPaceSettings = true }
+                    .font(.subheadline.weight(.semibold))
+            }
+            if targetPace > 0, tracker.isTracking, !tracker.isPaused, let pace = tracker.currentPaceSecondsPerKilometer() {
+                let delta = Int(pace.rounded()) - targetPace
+                let close = abs(delta) <= 10
+                HStack {
+                    Image(systemName: close ? "checkmark.circle.fill" : (delta > 0 ? "arrow.up.circle" : "arrow.down.circle"))
+                    Text(close ? "В целевом темпе" : (delta > 0 ? "Медленнее цели на \(delta) с/км" : "Быстрее цели на \(-delta) с/км"))
+                }.font(.caption.weight(.medium)).foregroundStyle(.primary)
+                GeometryReader { geo in
+                    let position = min(1.0, max(0.0, 0.5 + Double(delta) / 120))
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.secondary.opacity(0.15))
+                        Capsule().fill(Color.runAccent).frame(width: geo.size.width * 0.16).offset(x: geo.size.width * 0.42)
+                        Circle().fill(.primary).frame(width: 10, height: 10).offset(x: (geo.size.width - 10) * position)
+                    }
+                }.frame(height: 10).animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: delta)
+            }
+        }.padding(14).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var paceSettings: some View {
+        NavigationStack {
+            Form {
+                Picker("Целевой темп", selection: $targetPace) {
+                    Text("Выключен").tag(0)
+                    ForEach(Array(stride(from: 180, through: 720, by: 15)), id: \.self) { seconds in
+                        Text(Self.paceString(Double(seconds)) + " мин/км").tag(seconds)
+                    }
+                }
+            }.navigationTitle("Темп").toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Готово") { showPaceSettings = false } }
+            }
+        }.presentationDetents([.medium])
+    }
+
     private var selectedRoute: PlannedRoute? {
         routeStore.routes.first { $0.id == selectedRouteID }
     }
@@ -91,6 +136,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     sessionHero
+                    paceCoach
                     Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
                         .tint(.green)
                     if !tracker.isTracking {
@@ -208,10 +254,7 @@ struct ContentView: View {
                             }
 
                             Button(role: .destructive) {
-                                if let run = tracker.finish(save: { store.add($0) }) {
-                                    finishCount += 1
-                                    completedRun = run
-                                }
+                                confirmFinish = true
                             } label: {
                                 Label("Завершить", systemImage: "stop.fill")
                                     .frame(maxWidth: .infinity)
@@ -241,6 +284,13 @@ struct ContentView: View {
                 }
                 .padding()
             }
+            .confirmationDialog("Завершить тренировку?", isPresented: $confirmFinish, titleVisibility: .visible) {
+                Button("Сохранить и завершить", role: .destructive) {
+                    if let run = tracker.finish(save: { store.add($0) }) { finishCount += 1; completedRun = run }
+                }
+                Button("Продолжить запись", role: .cancel) {}
+            }
+            .sheet(isPresented: $showPaceSettings) { paceSettings }
             .navigationTitle("Пробежка")
             .sheet(isPresented: $showOfflineMaps) { NavigationStack { OfflineMapsView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showOfflineMaps = false } } } } }
         }
@@ -297,6 +347,7 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    TrainingInsights(runs: store.runs)
                     Picker("Период", selection: $period) {
                         Text("Неделя").tag(0)
                         Text("Месяц").tag(1)
