@@ -75,7 +75,7 @@ final class CoachAIManager: ObservableObject {
             }.value
             guard actualHash == expectedHash else {
                 try? FileManager.default.removeItem(at: fileURL)
-                try? chatModel.removeMetadata()
+                try? FileManager.default.removeItem(at: chatModel.modelPath.appendingPathComponent(".filesmeta"))
                 throw CoachAIError.modelChecksumMismatch
             }
 
@@ -327,7 +327,7 @@ final class CoachAIManager: ObservableObject {
             for weekday in weekdays {
                 let offset = (weekday - firstWeekday + 7) % 7
                 guard let date = calendar.date(byAdding: .day, value: (week - 1) * 7 + offset, to: firstWeekStart) else { continue }
-                if let raceDate, date > calendar.startOfDay(for: raceDate) { continue }
+                if let raceDate, date >= calendar.startOfDay(for: raceDate) { continue }
                 result["\(week)-\(weekday)"] = date
             }
         }
