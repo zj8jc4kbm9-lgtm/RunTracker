@@ -149,7 +149,6 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    sessionHero
                     if let workout = coachWorkout {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -485,29 +484,6 @@ struct ContentView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
         .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var sessionHero: some View {
-        HStack(spacing: 16) {
-            ZStack {
-                Circle().fill(Color.runAccent.opacity(0.14)).frame(width: 60, height: 60)
-                Image(systemName: tracker.isTracking ? (tracker.isPaused ? "pause.fill" : "figure.run") : "figure.run.circle.fill")
-                    .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(Color.runAccent)
-            }
-            .changeEffect(.ping(shape: Circle(), style: Color.runAccent, count: 2), value: tracker.isTracking, isEnabled: tracker.isTracking && !reduceMotion)
-            .changeEffect(.jump(height: 10), value: tracker.isPaused, isEnabled: !reduceMotion)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("RUNTRACKER").font(.system(size: 10, weight: .heavy, design: .monospaced)).tracking(3).foregroundStyle(Color.runAccent)
-                Text(tracker.isTracking ? (tracker.isPaused ? "На паузе" : "В движении") : "Время бежать").font(.system(size: 25, weight: .heavy, design: .rounded)).foregroundStyle(.white)
-                Text(tracker.isTracking ? "Тренировка" : "Твой следующий километр").font(.caption).foregroundStyle(.white.opacity(0.65))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-        .background(LinearGradient(colors: [Color(red: 0.06, green: 0.09, blue: 0.08), Color(red: 0.13, green: 0.22, blue: 0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
-        .changeEffect(.shine(duration: 0.8), value: Int(tracker.distanceMeters / 1000), isEnabled: tracker.isTracking && !reduceMotion)
-        .changeEffect(.feedback(hapticImpact: .medium), value: tracker.isTracking)
     }
 
     static func timeString(_ seconds: TimeInterval) -> String {
