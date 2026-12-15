@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
+      - name: Import real NBA rosters
+        run: python3 import_rosters.py
       - run: xcodegen generate
       - name: Build unsigned game
         run: xcodebuild -project Basket.xcodeproj -scheme Basket -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/BasketBuild" CODE_SIGNING_ALLOWED=NO build
