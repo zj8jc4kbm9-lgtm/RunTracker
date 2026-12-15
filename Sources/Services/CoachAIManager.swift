@@ -8,6 +8,7 @@ import LocalLLMClientLlama
 final class CoachAIManager: ObservableObject {
     @Published private(set) var isReady = false
     @Published private(set) var isDownloading = false
+    @Published private(set) var isGeneratingPlan = false
     @Published private(set) var downloadProgress = 0.0
     @Published private(set) var planProgress = 0.0
     @Published private(set) var errorMessage: String?
@@ -94,7 +95,7 @@ final class CoachAIManager: ObservableObject {
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
+        guard isReady, !isGeneratingPlan, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         if chatSession == nil {
@@ -116,7 +117,9 @@ final class CoachAIManager: ObservableObject {
 
         // Release the conversational context before creating the structured-output session.
         chatSession = nil
+        isGeneratingPlan = true
         planProgress = 0
+        defer { isGeneratingPlan = false }
 
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: startDate)
