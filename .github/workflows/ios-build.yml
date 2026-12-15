@@ -1,4 +1,5 @@
 name: iOS build
+# Trigger a fresh public-repository IPA build after visibility was changed.
 on:
   workflow_dispatch:
   push:
