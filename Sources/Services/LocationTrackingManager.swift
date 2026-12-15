@@ -15,6 +15,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private var announcedKilometer = 0
     private var rejectedFix: RoutePoint?
     private var workoutID = UUID()
+    private var activePlan = IntervalPlan()
+    private var lastStage = -1
+    private var lastPacePrompt = -60.0
 
 
     private let locationManager = CLLocationManager()
@@ -134,6 +137,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
 
 
+        if isTracking && !isPaused { updateCoach() }
+
         // Periodic checkpoint protects the timer even if GPS updates are sparse.
         if isTracking, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
             saveCheckpoint()
@@ -161,10 +166,31 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         return pace
     }
 
+    private func updateCoach() {
+        if activePlan.enabled {
+            let stage = activePlan.stage(at: elapsedSeconds)
+            if stage.index != lastStage {
+                lastStage = stage.index
+                voice.speak(stage.title)
+            }
+        }
+        let target = UserDefaults.standard.integer(forKey: "targetPaceSeconds")
+        if target > 0, elapsedSeconds >= 60, elapsedSeconds - lastPacePrompt >= 60, let pace = currentPaceSecondsPerKilometer() {
+            let delta = Int(pace.rounded()) - target
+            if abs(delta) > 15 {
+                lastPacePrompt = elapsedSeconds
+                voice.speak(delta > 0 ? "Темп медленнее заданного на \(delta) секунд на километр" : "Темп быстрее заданного на \(-delta) секунд на километр")
+            }
+        }
+    }
+
     private func beginTracking() {
         pendingStart = false
         points = []
         workoutID = UUID()
+        activePlan = IntervalPlan.load()
+        lastStage = -1
+        lastPacePrompt = -60
         rejectedFix = nil
         announcedKilometer = 0
         distanceMeters = 0
@@ -189,6 +215,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             return
         }
 
+        activePlan = IntervalPlan.load()
+        lastStage = -1
+        lastPacePrompt = snapshot.elapsedSeconds
         workoutID = snapshot.workoutID ?? UUID()
         workoutStartedAt = snapshot.startedAt
         elapsedSeconds = snapshot.elapsedSeconds
