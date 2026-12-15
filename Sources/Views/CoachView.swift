@@ -35,7 +35,7 @@ struct CoachView: View {
                                 .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                         }
                         if !plan.isEmpty { generatedPlan }
-                        CoachChatView(ai: ai, runs: runs, settings: settings, tracking: tracking)
+                        CoachChatView(ai: ai, runs: runs, settings: settings, planWeeks: plan.isEmpty ? nil : settings.weeks, tracking: tracking)
                         Text("План формирует локальная нейросеть. Перед показом он проходит проверку структуры и ограничений нагрузки. Это не медицинская рекомендация и не гарантия готовности к старту.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
