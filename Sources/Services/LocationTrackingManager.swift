@@ -188,7 +188,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
         if paceVoiceEnabled,
            target > 0,
-           elapsedSeconds >= 60,
+           elapsedSeconds >= promptInterval,
            elapsedSeconds - lastPacePrompt >= promptInterval,
            let pace = currentPaceSecondsPerKilometer() {
             let delta = Int(pace.rounded()) - target
