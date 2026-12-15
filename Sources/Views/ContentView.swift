@@ -26,6 +26,7 @@ struct ContentView: View {
     @AppStorage("targetPaceSeconds") private var targetPace = 0
     @State private var showPaceSettings = false
     @State private var intervalPlan = IntervalPlan.load()
+    @StateObject private var heartMonitor = HeartRateMonitor()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -65,6 +66,7 @@ struct ContentView: View {
         }
         .onReceive(clock) { _ in
             tracker.refreshElapsed()
+            heartMonitor.expire()
         }
         .alert("Сообщение", isPresented: Binding(
             get: { tracker.errorMessage != nil || locationService.errorMessage != nil || store.errorMessage != nil },
@@ -137,6 +139,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     sessionHero
+                    HeartRatePanel(monitor: heartMonitor)
                     paceCoach
                     IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
                     Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
