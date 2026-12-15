@@ -31,6 +31,17 @@ final class RunStore: ObservableObject {
         _ = commit(updated)
     }
 
+    func mergeBackup(_ imported: [RunRecord]) -> Bool {
+        guard imported.allSatisfy({ $0.distanceMeters.isFinite && $0.distanceMeters >= 0 && $0.duration.isFinite && $0.duration >= 0 && $0.points.allSatisfy { $0.latitude.isFinite && abs($0.latitude) <= 90 && $0.longitude.isFinite && abs($0.longitude) <= 180 } }) else {
+            errorMessage = "Резервная копия содержит некорректные данные."
+            return false
+        }
+        var ids = Set(runs.map(\.id))
+        var updated = runs
+        for run in imported where ids.insert(run.id).inserted { updated.append(run) }
+        return commit(updated.sorted { $0.startedAt > $1.startedAt })
+    }
+
     private func load() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
