@@ -9,6 +9,7 @@ final class CoachAIManager: ObservableObject {
     @Published private(set) var isReady = false
     @Published private(set) var isDownloading = false
     @Published private(set) var isGeneratingPlan = false
+    @Published private(set) var isResponding = false
     @Published private(set) var downloadProgress = 0.0
     @Published private(set) var planProgress = 0.0
     @Published private(set) var errorMessage: String?
@@ -95,13 +96,15 @@ final class CoachAIManager: ObservableObject {
     }
 
     func respond(to prompt: String) async throws -> String {
-        guard isReady, !isGeneratingPlan, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
+        guard isReady, !isGeneratingPlan, !isResponding, Self.hasExpectedModel(at: catalog.fileURL(in: downloader.modelPath), catalog: catalog) else {
             throw CoachAIError.modelNotInstalled
         }
         if chatSession == nil {
             chatSession = LLMSession(model: chatModel, messages: [.system(Self.chatSystemPrompt)])
         }
         guard let chatSession else { throw CoachAIError.modelNotInstalled }
+        isResponding = true
+        defer { isResponding = false }
         let raw = try await chatSession.respond(to: String(prompt.prefix(5000)))
         return Self.cleanModelOutput(raw)
     }
@@ -111,6 +114,7 @@ final class CoachAIManager: ObservableObject {
             throw CoachAIError.modelNotInstalled
         }
         guard !settings.pain else { throw CoachAIError.pain }
+        guard !isResponding && !isGeneratingPlan else { throw CoachAIError.modelBusy }
         let engine = CoachEngine(settings: settings, runs: runs)
         guard engine.baseline > 0 else { throw CoachAIError.missingBase }
         guard (2...6).contains(settings.weekdays.count) else { throw CoachAIError.invalidTrainingDays }
@@ -513,6 +517,7 @@ private struct AIInterval: Decodable {
 
 enum CoachAIError: LocalizedError {
     case modelNotInstalled
+    case modelBusy
     case modelSizeMismatch
     case modelChecksumMismatch
     case pain
@@ -528,6 +533,7 @@ enum CoachAIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelNotInstalled: "Сначала загрузи модель ИИ."
+        case .modelBusy: "ИИ уже выполняет другой запрос. Подожди завершения и попробуй снова."
         case .modelSizeMismatch: "Размер скачанной модели не совпадает с опубликованным файлом. Удали загрузку и попробуй снова."
         case .modelChecksumMismatch: "Проверка целостности модели не пройдена. Файл удалён, попробуй скачать заново."
         case .pain: "При новой или усиливающейся боли генерация плана заблокирована."
