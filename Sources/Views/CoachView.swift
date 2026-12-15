@@ -42,12 +42,21 @@ struct CoachView: View {
                 }.padding()
             }.navigationTitle("Тренер")
         }
-        .onChange(of: settings) { _, value in
+        .onChange(of: settings) { oldValue, value in
             value.save()
-            plan = []
-            week = 0
-            generationError = nil
-            durationRationale = nil
+            let preparationChanged =
+                oldValue.distance != value.distance ||
+                oldValue.raceDate != value.raceDate ||
+                oldValue.weekdays != value.weekdays ||
+                oldValue.baseline != value.baseline ||
+                oldValue.tired != value.tired ||
+                oldValue.pain != value.pain
+            if preparationChanged {
+                plan = []
+                week = 0
+                generationError = nil
+                durationRationale = nil
+            }
         }
     }
 
