@@ -64,7 +64,7 @@ struct CoachChatView: View {
         let prompt = """
         Контекст пользователя RunTracker:
         Целевая дистанция: \(settings.distance) км.
-        Срок подготовки: \(settings.weeks) недель.
+        Срок подготовки: \(settings.raceDate.map { $0.formatted(date: .numeric, time: .omitted) } ?? "ИИ определит самостоятельно").
         Средний недельный объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км.
         Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
         Дни бега: \(settings.weekdays.sorted()).
