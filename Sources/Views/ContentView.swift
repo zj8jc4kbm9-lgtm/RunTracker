@@ -350,6 +350,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     TrainingInsights(runs: store.runs)
+                    if !store.runs.isEmpty { RunHeatmap(runs: store.runs) }
                     RunBackupView(store: store)
                     Picker("Период", selection: $period) {
                         Text("Неделя").tag(0)
