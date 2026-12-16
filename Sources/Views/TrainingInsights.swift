@@ -66,7 +66,7 @@ struct TrainingInsights: View {
                             .font(.caption2.weight(.heavy)).tracking(1.3)
                         Image(systemName: "pencil").font(.caption.bold())
                     }
-                    .foregroundStyle(Color.runAccent)
+                    .foregroundStyle(.white.opacity(0.8))
 
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) { distance }
@@ -155,7 +155,7 @@ private struct WeeklyGoalEditor: View {
                             Text("км").font(.headline).foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
+                        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                         adjust(1)
                     }
                     Slider(value: Binding(
@@ -166,7 +166,7 @@ private struct WeeklyGoalEditor: View {
 
                     if let value {
                         Text(WeeklyGoal.remaining(value, total: total))
-                            .font(.headline).foregroundStyle(Color.runAccent)
+                            .font(.headline).foregroundStyle(.primary)
                         Text("Кнопки меняют цель на 1 км. Для точного значения нажми на число и введи, например, 7,5.")
                             .foregroundStyle(.secondary)
                     } else {
@@ -193,7 +193,7 @@ private struct WeeklyGoalEditor: View {
                 }
             }
         }
-        .tint(.runAccent)
+        .tint(.primary)
         .sensoryFeedback(.selection, trigger: tick)
         .presentationDetents([.medium, .large])
     }
@@ -207,7 +207,8 @@ private struct WeeklyGoalEditor: View {
             Image(systemName: amount > 0 ? "plus" : "minus")
                 .font(.title3.bold())
                 .frame(width: 48, height: 48)
-                .background(Color.runAccent.opacity(0.14), in: Circle())
+                .foregroundStyle(.white)
+                .background(Color.runPanel, in: Circle())
         }
         .disabled(value == nil || !WeeklyGoal.limits.contains(next))
         .accessibilityLabel(amount > 0 ? "Добавить километр" : "Убавить километр")

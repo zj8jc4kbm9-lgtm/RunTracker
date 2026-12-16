@@ -76,7 +76,7 @@ struct ContentView: View {
             .tabItem { Label("Тренер", systemImage: "sparkles") }
             .tag(4)
         }
-        .tint(Color.runAccent)
+        .tint(Color.primary)
         .sensoryFeedback(.selection, trigger: selectedTab)
         .allowsHitTesting(!showLaunchSplash)
         .accessibilityHidden(showLaunchSplash)
@@ -216,7 +216,7 @@ struct ContentView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "speaker.wave.2.fill")
                                     .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(Color.runAccent)
+                                    .foregroundStyle(.primary)
                                     .frame(width: 38, height: 38)
                                     .background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
 
@@ -270,12 +270,18 @@ struct ContentView: View {
                         }
                         .padding(.top, 10)
                     } label: {
-                        Label("Инструменты тренировки", systemImage: "slider.horizontal.3")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary, Color.runAccent)
+                        Label {
+                            Text("Инструменты тренировки").font(.subheadline.weight(.semibold))
+                        } icon: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 9))
+                        }
                     }
                     .padding(14)
-                    .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 18))
+                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
                     if !tracker.isTracking {
                         Picker("Маршрут", selection: $selectedRouteID) {
                             Text("Без маршрута").tag(UUID?.none)
@@ -529,7 +535,7 @@ struct ContentView: View {
                     Chart {
                         ForEach(filteredRuns) { run in
                             BarMark(x: .value("Дата", run.startedAt, unit: .day), y: .value("Км", run.distanceKilometers))
-                                .foregroundStyle(Color.runAccent)
+                                .foregroundStyle(Color.runPanel.opacity(0.84))
                         }
                     }.frame(height: 160)
                     .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: period)
@@ -634,7 +640,7 @@ struct ContentView: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .frame(height: 62 + statTitleHeight + statUnitHeight)
-        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }
 
@@ -658,7 +664,7 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
-        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
     }
 
     static func timeString(_ seconds: TimeInterval) -> String {

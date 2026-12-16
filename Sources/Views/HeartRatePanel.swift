@@ -73,7 +73,7 @@ struct HeartRatePanel: View {
     @State private var show = false
     var body: some View {
         HStack {
-            Image(systemName: "heart.fill").foregroundStyle(Color.runAccent)
+            Image(systemName: "heart.fill").foregroundStyle(monitor.bpm == nil ? Color.primary : Color.runAccent)
             VStack(alignment: .leading) {
                 Text("Пульс").font(.caption).foregroundStyle(.secondary)
                 Text(monitor.bpm.map { "\($0) уд/мин" } ?? "—").font(.title2.bold().monospacedDigit()).contentTransition(.numericText())
