@@ -584,12 +584,12 @@ private struct AIPlanEnvelope: Decodable {
     let workouts: [AIWorkout]
 }
 private struct AIWorkout: Decodable {
-    let week: Int
-    let weekday: Int
-    let type: String
-    let distanceKm: Double
-    let explanation: String
-    let intervals: AIInterval?
+    var week: Int
+    var weekday: Int
+    var type: String
+    var distanceKm: Double
+    var explanation: String
+    var intervals: AIInterval?
 }
 private struct AIInterval: Decodable {
     let warmup: Int
