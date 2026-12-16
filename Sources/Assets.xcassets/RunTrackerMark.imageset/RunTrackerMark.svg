@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="rClip">
+      <path d="M214 160H584C748 160 838 251 838 397C838 514 769 585 649 617L820 864H622L469 643L398 864H207L342 520L232 432Z"/>
+    </clipPath>
+    <linearGradient id="silver" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#C9CDD1"/>
+    </linearGradient>
+    <linearGradient id="mountain" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#51565C"/><stop offset="0.55" stop-color="#22272D"/><stop offset="1" stop-color="#0A0D11"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#B9F52D"/><stop offset="1" stop-color="#D8FF4A"/>
+    </linearGradient>
+  </defs>
+  <path d="M214 160H584C748 160 838 251 838 397C838 514 769 585 649 617L820 864H622L469 643L398 864H207L342 520L232 432Z" fill="url(#silver)"/>
+  <g clip-path="url(#rClip)">
+    <path d="M180 510L325 390L402 452L525 324L610 397L735 290L875 425V900H170Z" fill="#20252B"/>
+    <path d="M180 580L345 445L423 510L555 365L642 440L758 340L890 470V900H170Z" fill="url(#mountain)"/>
+    <path d="M325 445L345 445L423 510L555 365L642 440L758 340L734 405L645 483L558 419L430 567L345 510Z" fill="#777D83" opacity=".55"/>
+    <path d="M525 390L555 365L588 393L566 389L550 411L539 402Z" fill="#E7E9EB" opacity=".75"/>
+    <path d="M735 290L758 340L734 405L716 373L728 351L713 333Z" fill="#E3E6E8" opacity=".62"/>
+    <path d="M232 810C337 765 375 715 398 650C425 570 510 565 576 520C635 479 665 438 672 390C678 350 700 325 742 305" fill="none" stroke="#0B0E12" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" opacity=".65"/>
+    <path d="M232 810C337 765 375 715 398 650C425 570 510 565 576 520C635 479 665 438 672 390C678 350 700 325 742 305" fill="none" stroke="url(#trail)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="232" cy="810" r="17" fill="#D8FF4A" stroke="#101419" stroke-width="9"/>
+  </g>
+  <path d="M214 160H584C748 160 838 251 838 397C838 514 769 585 649 617L820 864H622L469 643L398 864H207L342 520L232 432Z" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="4"/>
+</svg>
