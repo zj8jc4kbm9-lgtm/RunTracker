@@ -2,11 +2,11 @@ import Foundation
 
 struct CoachWorkout: Codable, Identifiable {
     var id = UUID()
-    let day: Date
-    let title: String
-    let kilometers: Double
-    let explanation: String
-    let intervals: IntervalPlan
+    var day: Date
+    var title: String
+    var kilometers: Double
+    var explanation: String
+    var intervals: IntervalPlan
 }
 struct CoachSettings: Codable, Equatable {
     var distance = 60.0
