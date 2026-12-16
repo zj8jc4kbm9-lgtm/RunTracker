@@ -103,15 +103,44 @@ final class CoachAIManager: ObservableObject {
 
     func resetConversation() {}
 
-    private func planRequest(_ prompt: String, key: String, model: String) async throws -> String {
-        try await OpenRouterClient.complete(key: key, model: model,
-            messages: [.init(role: "system", content: Self.planSystemPrompt),
-                       .init(role: "user", content: prompt)], stream: false, maxTokens: 6000)
+    private func planRequest(_ prompt: String, key: String, preferredModel: String) async throws -> (text: String, model: String) {
+        // Try the selected model first, then a small set of currently listed free models.
+        // This handles free-provider outages and empty responses without requiring manual model switching.
+        let candidates = Array(([preferredModel] + models.map(\\.id).filter {
+            $0 != preferredModel && $0 != CoachOnlineModel.automatic.id && $0.hasSuffix(":free")
+        }).prefix(4))
+        var lastError: Error?
+
+        for candidate in candidates {
+            try Task.checkCancellation()
+            do {
+                let text = try await OpenRouterClient.complete(
+                    key: key,
+                    model: candidate,
+                    messages: [.init(role: "system", content: Self.planSystemPrompt),
+                               .init(role: "user", content: prompt)],
+                    stream: false,
+                    maxTokens: 6000
+                )
+                return (text, candidate)
+            } catch {
+                if error is CancellationError { throw error }
+                if let onlineError = error as? CoachOnlineError,
+                   onlineError.message.contains("отклонил запрос") ||
+                   onlineError.message.contains("требует оплату") {
+                    throw error
+                }
+                lastError = error
+            }
+        }
+
+        throw lastError ?? CoachOnlineError(message: "Не удалось получить ответ ни от одной доступной бесплатной модели. Обнови список моделей и попробуй снова.")
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], previousPlan: [CoachWorkout] = [], memoryNotes: String = "", from startDate: Date = Date()) async throws -> CoachPlanResult {
         guard isReady, let key else { throw CoachAIError.modelNotInstalled }
-        let model = selectedModel
+        if models.count <= 1 { await refreshModels() }
+        var activeModel = selectedModel
         guard !settings.pain else { throw CoachAIError.pain }
         guard !isResponding && !isGeneratingPlan else { throw CoachAIError.modelBusy }
         let engine = CoachEngine(settings: settings, runs: runs)
@@ -159,9 +188,10 @@ final class CoachAIManager: ObservableObject {
 
         do {
             guard Date() < deadline else { throw CoachAIError.planTimedOut }
-            let durationRaw = try await planRequest(durationPrompt, key: key, model: model)
+            let durationResponse = try await planRequest(durationPrompt, key: key, preferredModel: activeModel)
+            activeModel = durationResponse.model
             guard Date() < deadline else { throw CoachAIError.planTimedOut }
-            let duration = try Self.decodeDuration(durationRaw)
+            let duration = try Self.decodeDuration(durationResponse.text)
             planProgress = 0.05
             let weeks = raceWeeks ?? duration.weeks
             guard (4...52).contains(weeks) else { throw CoachAIError.invalidDuration }
@@ -198,10 +228,11 @@ final class CoachAIManager: ObservableObject {
                 )
 
                 guard Date() < deadline else { throw CoachAIError.planTimedOut }
-                let raw = try await planRequest(prompt, key: key, model: model)
+                let blockResponse = try await planRequest(prompt, key: key, preferredModel: activeModel)
+                activeModel = blockResponse.model
                 guard Date() < deadline else { throw CoachAIError.planTimedOut }
                 let block = try Self.decodeBlock(
-                    raw,
+                    blockResponse.text,
                     startWeek: blockStart,
                     endWeek: blockEnd,
                     schedule: schedule,
