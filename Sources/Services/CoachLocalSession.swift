@@ -1,135 +1,181 @@
 import Foundation
-import VentoRuntime
+import Security
+import CryptoKit
 
-private struct VentoRuntimeError: LocalizedError {
+struct CoachOnlineError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
-// All llama operations run off the main actor. Only one model and context are
-// resident at a time; the context is reset for each request.
-actor VentoInference {
-    private var handle: OpaquePointer?
-    private var loadedURL: URL?
-    private var loadedContext = 0
-
-    func generate(url: URL, context: Int, prompt: String, json: Bool) throws -> String {
-        if handle == nil || loadedURL != url || loadedContext != context {
-            if let handle { vento_close(handle) }
-            handle = nil
-            var error: UnsafeMutablePointer<CChar>?
-            let opened = url.path.withCString { vento_open($0, Int32(context), &error) }
-            defer { if let error { vento_free_string(error) } }
-            guard let opened else {
-                throw VentoRuntimeError(message: error.map { String(cString: $0) } ?? "Не удалось загрузить Vento.")
-            }
-            handle = opened
-            loadedURL = url
-            loadedContext = context
-        }
-        guard let handle else { throw VentoRuntimeError(message: "Модель не загружена.") }
-        var error: UnsafeMutablePointer<CChar>?
-        let result = prompt.withCString { vento_generate(handle, $0, json ? 1 : 0, json ? 3000 : 1024, &error) }
-        defer {
-            if let result { vento_free_string(result) }
-            if let error { vento_free_string(error) }
-        }
-        guard let result else {
-            throw VentoRuntimeError(message: error.map { String(cString: $0) } ?? "Ошибка локальной генерации.")
-        }
-        return String(cString: result)
+enum CoachKeychain {
+    private static let service = "com.runtracker.app.coach.openrouter"
+    private static let account = "personal-api-key"
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
-
-    func unload() {
-        if let handle { vento_close(handle) }
-        handle = nil
-        loadedURL = nil
+    static func read() -> String? {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
     }
+    static func write(_ key: String) throws {
+        let data = Data(key.utf8)
+        let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else {
+            throw CoachOnlineError(message: "Не удалось сохранить подключение в Keychain.")
+        }
+        var request = query
+        request[kSecValueData as String] = data
+        request[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(request as CFDictionary, nil) == errSecSuccess else {
+            throw CoachOnlineError(message: "Не удалось сохранить подключение в Keychain.")
+        }
+    }
+    static func remove() { SecItemDelete(query as CFDictionary) }
 }
 
-@MainActor
-final class CoachLocalSession {
-    enum Message {
-        case system(String), user(String), assistant(String)
-        var formatted: String {
-            switch self {
-            case .system(let text): return "<|im_start|>system\n\(Self.clean(text))<|im_end|>\n"
-            case .user(let text): return "<|im_start|>user\n\(Self.clean(text))<|im_end|>\n"
-            case .assistant(let text): return "<|im_start|>assistant\n\(Self.clean(text))<|im_end|>\n"
+struct CoachOnlineModel: Codable, Identifiable {
+    let id: String
+    let name: String
+    static let automatic = Self(id: "openrouter/free", name: "Автовыбор бесплатной модели")
+}
+
+struct CoachOnlineMessage: Codable {
+    let role: String
+    let content: String
+}
+
+enum OpenRouterClient {
+    static func authorization() throws -> (url: URL, verifier: String) {
+        var random = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
+            throw CoachOnlineError(message: "Не удалось создать защищённый код входа.")
+        }
+        let verifier = base64URL(Data(random))
+        let challenge = base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+        var url = URLComponents(string: "https://openrouter.ai/auth")!
+        url.queryItems = [
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "key_label", value: "RunTracker Coach")
+        ]
+        guard let address = url.url else { throw URLError(.badURL) }
+        return (address, verifier)
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    static func exchange(code: String, verifier: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/auth/keys")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "code": code, "code_verifier": verifier, "code_challenge_method": "S256"
+        ])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try check(response)
+        let result = try JSONDecoder().decode(KeyResponse.self, from: data)
+        guard !result.key.isEmpty else { throw CoachOnlineError(message: "OpenRouter не вернул ключ.") }
+        return result.key
+    }
+
+    static func models() async throws -> [CoachOnlineModel] {
+        let (data, response) = try await URLSession.shared.data(from: URL(string: "https://openrouter.ai/api/v1/models")!)
+        try check(response)
+        let catalog = try JSONDecoder().decode(ModelResponse.self, from: data)
+        let free = catalog.data.filter {
+            $0.id.hasSuffix(":free") &&
+            Double($0.pricing.prompt) == 0 && Double($0.pricing.completion) == 0 &&
+            ($0.architecture?.output_modalities?.contains("text") ?? true)
+        }.map { CoachOnlineModel(id: $0.id, name: $0.name) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return [.automatic] + free
+    }
+
+    @MainActor
+    static func complete(key: String, model: String, messages: [CoachOnlineMessage],
+                         stream: Bool, maxTokens: Int,
+                         onText: ((String) -> Void)? = nil) async throws -> String {
+        guard model == CoachOnlineModel.automatic.id || model.hasSuffix(":free") else {
+            throw CoachOnlineError(message: "Разрешены только бесплатные модели.")
+        }
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("RunTracker Coach", forHTTPHeaderField: "X-Title")
+        let rows = messages.map { ["role": $0.role, "content": $0.content] }
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model, "messages": rows, "stream": stream,
+            "max_tokens": maxTokens, "temperature": stream ? 0.6 : 0.2
+        ])
+        if !stream {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try check(response)
+            let result = try JSONDecoder().decode(Completion.self, from: data)
+            guard result.error == nil, let value = result.choices?.first?.message?.content, !value.isEmpty else {
+                throw CoachOnlineError(message: "Модель не вернула ответ. Попробуй другую бесплатную модель.")
+            }
+            return value
+        }
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try check(response)
+        var answer = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let event = try? JSONDecoder().decode(Completion.self, from: Data(payload.utf8)) else { continue }
+            if event.error != nil { throw CoachOnlineError(message: "Ответ модели прерван провайдером.") }
+            if let delta = event.choices?.first?.delta?.content {
+                answer += delta
+                onText?(answer)
             }
         }
-        private static func clean(_ text: String) -> String {
-            text.replacingOccurrences(of: "<|im_start|>", with: "").replacingOccurrences(of: "<|im_end|>", with: "")
+        guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CoachOnlineError(message: "Модель не вернула текст. Попробуй другую бесплатную модель.")
         }
-    }
-    var messages: [Message]
-    let inference: VentoInference
-    let url: URL
-    let context: Int
-    let json: Bool
-
-    init(inference: VentoInference, url: URL, context: Int, json: Bool, messages: [Message]) {
-        self.inference = inference
-        self.url = url
-        self.context = context
-        self.json = json
-        self.messages = messages
-    }
-
-    func respond(to text: String) async throws -> String {
-        let recent = Array(messages.dropFirst().suffix(6))
-        let history = json ? Array(messages.prefix(1)) : Array(messages.prefix(1)) + recent
-        let request = (history + [.user(text)]).map(\.formatted).joined()
-            + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-        let answer = try await inference.generate(url: url, context: context, prompt: request, json: json)
-        if !json { messages = history + [.user(text), .assistant(answer)] }
         return answer
     }
-}
 
-// URLSession moves the downloaded file from its temporary location before
-// returning; no second 1.3 GB copy is required.
-final class VentoDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destination: URL
-    private let progress: @Sendable (Double) -> Void
-    private var completion: CheckedContinuation<Void, Error>?
-    private var result: Result<Void, Error>?
-
-    init(destination: URL, progress: @escaping @Sendable (Double) -> Void) {
-        self.destination = destination
-        self.progress = progress
-    }
-
-    func download(from url: URL) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            completion = continuation
-            let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-            session.downloadTask(with: url).resume()
-            session.finishTasksAndInvalidate()
+    private static func check(_ response: URLResponse) throws {
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
+        switch status {
+        case 200...299: return
+        case 401, 403: throw CoachOnlineError(message: "OpenRouter отклонил запрос. Проверь подключение аккаунта и доступность сервиса.")
+        case 402: throw CoachOnlineError(message: "Провайдер требует оплату. RunTracker не переключается на платные модели.")
+        case 429: throw CoachOnlineError(message: "Достигнут лимит бесплатных запросов или модель перегружена. Попробуй позже.")
+        default: throw CoachOnlineError(message: "Ошибка OpenRouter (HTTP \(status)). Попробуй позже или выбери другую модель.")
         }
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesExpectedToWrite > 0 { progress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) }
+    private struct KeyResponse: Decodable { let key: String }
+    private struct ModelResponse: Decodable {
+        let data: [Model]
+        struct Model: Decodable {
+            let id: String
+            let name: String
+            let pricing: Pricing
+            let architecture: Architecture?
+            struct Pricing: Decodable { let prompt: String; let completion: String }
+            struct Architecture: Decodable { let output_modalities: [String]? }
+        }
     }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        do {
-            guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode) else {
-                throw VentoRuntimeError(message: "Не удалось скачать модель: ошибка HTTP.")
-            }
-            let fm = FileManager.default
-            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-            try fm.moveItem(at: location, to: destination)
-            result = .success(())
-        } catch { result = .failure(error) }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let completion else { return }
-        self.completion = nil
-        if let error { completion.resume(throwing: error) }
-        else { completion.resume(with: result ?? .failure(VentoRuntimeError(message: "Загрузка модели не завершена."))) }
+    private struct Completion: Decodable {
+        let choices: [Choice]?
+        let error: ServiceError?
+        struct Choice: Decodable { let message: Content?; let delta: Content? }
+        struct Content: Decodable { let content: String? }
+        struct ServiceError: Decodable { let message: String? }
     }
 }
