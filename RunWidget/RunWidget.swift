@@ -1,6 +1,7 @@
 import ActivityKit
 import WidgetKit
 import SwiftUI
+import AppIntents
 
 private func clock(_ seconds: Double) -> String {
     let n = max(0, Int(seconds))
@@ -26,6 +27,7 @@ private struct RunTimer: View {
 struct RunWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RunActivityAttributes.self) { context in
+            VStack(spacing: 10) {
             HStack {
                 VStack(alignment: .leading) {
                     Label(context.state.runningSince == nil ? "Пауза" : "Бег", systemImage: "figure.run")
@@ -36,8 +38,20 @@ struct RunWidget: Widget {
                 Spacer()
                 VStack(alignment: .trailing) {
                     RunTimer(state: context.state).font(.title3.bold())
-                    Text("\(pace(context.state.averagePace)) мин/км").font(.caption)
+                    Text("\(pace(context.state.currentPace)) мин/км").font(.caption)
                 }
+            }
+            HStack {
+                if let remaining = context.state.remainingMeters {
+                    Text(String(format: "Осталось %.2f км", remaining / 1000)).font(.caption)
+                }
+                Spacer()
+                Button(intent: ToggleRunPauseIntent()) {
+                    Label(context.state.runningSince == nil ? "Продолжить" : "Пауза",
+                          systemImage: context.state.runningSince == nil ? "play.fill" : "pause.fill")
+                        .font(.subheadline.weight(.semibold))
+                }.buttonStyle(.bordered)
+            }
             }.padding()
             .activityBackgroundTint(.white)
             .activitySystemActionForegroundColor(.black)
@@ -57,7 +71,17 @@ struct RunWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text("\(context.state.runningSince == nil ? "Пауза · " : "")\(pace(context.state.averagePace)) мин/км")
+                    HStack {
+                        Text("\(pace(context.state.currentPace)) мин/км").font(.caption)
+                        if let remaining = context.state.remainingMeters {
+                            Text(String(format: "Ост. %.1f км", remaining / 1000)).font(.caption2)
+                        }
+                        Spacer()
+                        Button(intent: ToggleRunPauseIntent()) {
+                            Image(systemName: context.state.runningSince == nil ? "play.fill" : "pause.fill")
+                                .padding(6)
+                        }.buttonStyle(.bordered)
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "figure.run").foregroundStyle(Color(red: 0.77, green: 0.97, blue: 0.23))
