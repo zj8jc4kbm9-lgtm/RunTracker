@@ -26,24 +26,52 @@ struct TrainingInsights: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("ТРЕНИРОВОЧНАЯ ЦЕЛЬ").font(.caption2.weight(.heavy)).tracking(2).foregroundStyle(Color.runAccent)
-                    Text("Эта неделя").font(.title2.bold()).foregroundStyle(.white)
-                    Text(String(format: "%.1f / %.0f км", total, goal)).font(.title3.monospacedDigit()).foregroundStyle(.white)
-                    Button("Изменить цель") { draftGoal = goal; showGoal = true }
-                        .font(.caption.weight(.semibold)).foregroundStyle(Color.runAccent)
+            VStack(alignment: .leading, spacing: 13) {
+                HStack {
+                    Label("Цель на неделю", systemImage: "target")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        draftGoal = goal
+                        showGoal = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 40, height: 40)
+                            .background(.secondary.opacity(0.1), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Изменить недельную цель")
                 }
-                Spacer()
-                ZStack {
-                    Circle().stroke(.white.opacity(0.13), lineWidth: 9)
-                    Circle().trim(from: 0, to: visible ? fraction : 0)
-                        .stroke(Color.runAccent, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text("\(Int(fraction * 100))%").font(.title3.bold().monospacedDigit()).foregroundStyle(.white)
-                }.frame(width: 92, height: 92)
-            }.padding(20)
-                .background(.black, in: RoundedRectangle(cornerRadius: 28))
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(String(format: "%.1f", total))
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text(String(format: "/ %.0f км", goal))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(String(format: "%.0f%%", total / max(1, goal) * 100))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                }
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.12))
+                        Capsule().fill(Color.runAccent)
+                            .frame(width: geometry.size.width * (visible ? fraction : 0))
+                    }
+                }
+                .frame(height: 8)
+                .accessibilityLabel("Прогресс недельной цели")
+                .accessibilityValue(String(format: "%.0f процентов", fraction * 100))
+                Text(total >= goal ? "Цель выполнена" : String(format: "Осталось %.1f км до цели", max(0, goal - total)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
             VStack(alignment: .leading, spacing: 12) {
                 Text("Календарь активности").font(.headline)
                 Text("Последние 12 недель").font(.caption).foregroundStyle(.secondary)
@@ -67,7 +95,8 @@ struct TrainingInsights: View {
                     Section("Километров в неделю") {
                         Stepper(value: $draftGoal, in: 5...200, step: 5) { Text("\(Int(draftGoal)) км").monospacedDigit() }
                     }
-                }.navigationTitle("Цель").toolbar {
+                }.navigationTitle("Недельная цель").navigationBarTitleDisplayMode(.inline).toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Отмена") { showGoal = false } }
                     ToolbarItem(placement: .confirmationAction) { Button("Готово") { goal = draftGoal; showGoal = false } }
                 }
             }.presentationDetents([.medium])
