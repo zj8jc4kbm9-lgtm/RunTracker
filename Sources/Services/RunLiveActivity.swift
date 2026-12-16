@@ -7,14 +7,15 @@ final class RunLiveActivity {
     private var lastUpdate = Date.distantPast
     private var pending: Task<Void, Never>?
 
-    func update(startedAt: Date, distance: Double, elapsed: Double, running: Bool, force: Bool = false) {
+    func update(startedAt: Date, distance: Double, elapsed: Double, running: Bool, currentPace: Double?, targetDistance: Double?, force: Bool = false) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         guard force || Date().timeIntervalSince(lastUpdate) >= 15 else { return }
         lastUpdate = Date()
         let state = RunActivityAttributes.ContentState(
             distanceMeters: distance, elapsedSeconds: elapsed,
             averagePace: distance >= 50 ? elapsed / (distance / 1000) : nil,
-            runningSince: running ? Date().addingTimeInterval(-elapsed) : nil)
+            runningSince: running ? Date().addingTimeInterval(-elapsed) : nil,
+            currentPace: currentPace, remainingMeters: targetDistance.map { max(0, $0 - distance) })
         let content = ActivityContent(state: state, staleDate: nil)
         if activity == nil {
             activity = Activity<RunActivityAttributes>.activities.first { $0.attributes.startedAt == startedAt }
