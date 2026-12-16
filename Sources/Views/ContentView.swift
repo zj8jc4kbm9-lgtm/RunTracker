@@ -647,6 +647,7 @@ private struct RunDetailView: View {
     @State private var cameraPosition = MapCameraPosition.automatic
     @State private var shareURL: URL?
     @State private var exportError: String?
+    @State private var showFlyover = false
 
     private var coordinates: [CLLocationCoordinate2D] {
         run.points.map(\.coordinate)
@@ -708,10 +709,10 @@ private struct RunDetailView: View {
                     detailMetric("Точек GPS", "\(run.points.count)")
                 }
 
-                NavigationLink {
-                    RunPlaybackView(run: run, locationService: locationService)
+                Button {
+                    showFlyover = true
                 } label: {
-                    Label("Воспроизвести пробежку", systemImage: "play.rectangle.fill")
+                    Label("3D-пролёт по маршруту", systemImage: "play.rectangle.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -720,7 +721,7 @@ private struct RunDetailView: View {
                 .disabled(!run.hasPlaybackData)
 
                 if !run.hasPlaybackData {
-                    Text("Воспроизведение будет доступно для тренировок, записанных в этой версии приложения.")
+                    Text("Для пролёта нужны сохранённые GPS-координаты и время прохождения маршрута.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -771,6 +772,9 @@ private struct RunDetailView: View {
                     .foregroundStyle(.secondary)
             }
             .padding()
+        }
+        .fullScreenCover(isPresented: $showFlyover) {
+            RunPlaybackView(run: run)
         }
         .navigationTitle("Тренировка")
         .navigationBarTitleDisplayMode(.inline)
