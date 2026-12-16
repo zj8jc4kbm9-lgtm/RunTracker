@@ -528,13 +528,13 @@ struct ContentView: View {
                     }.frame(height: 160)
                     .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: period)
                     .chartYAxisLabel("км")
-                    HStack(spacing: 0) {
-                        metric(
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        statisticsMetric(
                             title: "Всего пробежек",
                             value: "\(filteredRuns.count)",
                             unit: ""
                         )
-                        metric(
+                        statisticsMetric(
                             title: "Общий километраж",
                             value: String(format: "%.1f", filteredRuns.reduce(0) { $0 + $1.distanceKilometers }),
                             unit: "км"
@@ -542,12 +542,12 @@ struct ContentView: View {
                     }
 
                     HStack(spacing: 0) {
-                        metric(
+                        statisticsMetric(
                             title: "Самая длинная",
                             value: String(format: "%.2f", filteredRuns.map(\.distanceKilometers).max() ?? 0),
                             unit: "км"
                         )
-                        metric(
+                        statisticsMetric(
                             title: "Общее время",
                             value: Self.timeString(filteredRuns.reduce(0) { $0 + $1.duration }),
                             unit: ""
@@ -598,6 +598,36 @@ struct ContentView: View {
             ("Марафон", 42_195),
             ("60 км", 60_000)
         ]
+    }
+
+    private func statisticsMetric(title: String, value: String, unit: String) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .frame(height: 38)
+            Text(value)
+                .font(.system(size: 30, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: value)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .frame(height: 36)
+            Text(unit.isEmpty ? " " : unit)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(height: 16)
+                .accessibilityHidden(unit.isEmpty)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: 120)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
     }
 
     private func metric(title: String, value: String, unit: String) -> some View {
