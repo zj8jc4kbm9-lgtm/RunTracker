@@ -104,13 +104,14 @@ final class CoachAIManager: ObservableObject {
     func resetConversation() {}
 
     private func planModelCandidates(preferred: String) -> [String] {
-        var candidates = [preferred]
-        if preferred != CoachOnlineModel.automatic.id {
-            candidates.append(CoachOnlineModel.automatic.id)
-        } else if let fallback = models.first(where: { $0.id.hasSuffix(":free") && $0.id != preferred }) {
-            candidates.append(fallback.id)
+        var candidates: [String] = []
+        let freeModels = models.filter { $0.id.hasSuffix(":free") }.map(\.id)
+        for candidate in [preferred, CoachOnlineModel.automatic.id] + freeModels {
+            if !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
         }
-        return Array(candidates.prefix(2))
+        return Array(candidates.prefix(3))
     }
 
     private func planRequest<Value>(
@@ -132,7 +133,7 @@ final class CoachAIManager: ObservableObject {
                                .init(role: "user", content: prompt)],
                     stream: false,
                     maxTokens: 6000,
-                    timeoutInterval: 45
+                    timeoutInterval: 35
                 )
                 let value = try validate(raw)
                 return (value, candidate)
@@ -141,7 +142,7 @@ final class CoachAIManager: ObservableObject {
                 failures.append("\(candidate): \(error.localizedDescription)")
             }
         }
-        throw CoachOnlineError(message: "Не удалось получить корректный ответ от двух бесплатных моделей. Проверь подключение или выбери другую модель в настройках ИИ-тренера. Подробности: " + failures.joined(separator: " | "))
+        throw CoachOnlineError(message: "Не удалось получить корректный ответ от доступных бесплатных моделей. Проверь подключение или выбери другую модель в настройках ИИ-тренера. Подробности: " + failures.joined(separator: " | "))
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], previousPlan: [CoachWorkout] = [], memoryNotes: String = "", from startDate: Date = Date()) async throws -> CoachPlanResult {
@@ -153,11 +154,17 @@ final class CoachAIManager: ObservableObject {
         guard engine.baseline > 0 else { throw CoachAIError.missingBase }
         guard (2...6).contains(settings.weekdays.count) else { throw CoachAIError.invalidTrainingDays }
 
+        // Refresh the free-model pool before generation so fallback is available
+        // even when the coach screen was restored from a suspended app session.
+        if models.count < 3 {
+            await refreshModels()
+        }
+
         isGeneratingPlan = true
         planProgress = 0
         defer { isGeneratingPlan = false }
 
-        let deadline = Date().addingTimeInterval(8 * 60)
+        let deadline = Date().addingTimeInterval(12 * 60)
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: startDate)
         let currentWeek = calendar.dateInterval(of: .weekOfYear, for: today)
@@ -223,7 +230,7 @@ final class CoachAIManager: ObservableObject {
 
             var workouts: [CoachWorkout] = []
             var previousWeekVolume = engine.baseline
-            let blockSize = 4
+            let blockSize = 6
             let blockStarts = Array(stride(from: 1, through: weeks, by: blockSize))
 
             for (blockIndex, blockStart) in blockStarts.enumerated() {
