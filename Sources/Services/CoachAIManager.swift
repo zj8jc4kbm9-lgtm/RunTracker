@@ -122,6 +122,7 @@ final class CoachAIManager: ObservableObject {
         planProgress = 0
         defer { isGeneratingPlan = false }
 
+        let deadline = Date().addingTimeInterval(8 * 60)
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: startDate)
         let currentWeek = calendar.dateInterval(of: .weekOfYear, for: today)
@@ -157,8 +158,11 @@ final class CoachAIManager: ObservableObject {
         )
 
         do {
+            guard Date() < deadline else { throw CoachAIError.planTimedOut }
             let durationRaw = try await planRequest(durationPrompt, key: key, model: model)
+            guard Date() < deadline else { throw CoachAIError.planTimedOut }
             let duration = try Self.decodeDuration(durationRaw)
+            planProgress = 0.05
             let weeks = raceWeeks ?? duration.weeks
             guard (4...52).contains(weeks) else { throw CoachAIError.invalidDuration }
             if raceWeeks == nil, !(8...52).contains(duration.weeks) {
@@ -193,7 +197,9 @@ final class CoachAIManager: ObservableObject {
                     totalWeeks: weeks
                 )
 
+                guard Date() < deadline else { throw CoachAIError.planTimedOut }
                 let raw = try await planRequest(prompt, key: key, model: model)
+                guard Date() < deadline else { throw CoachAIError.planTimedOut }
                 let block = try Self.decodeBlock(
                     raw,
                     startWeek: blockStart,
@@ -205,19 +211,24 @@ final class CoachAIManager: ObservableObject {
                 )
                 workouts.append(contentsOf: block.workouts)
                 previousWeekVolume = block.lastWeekVolume
-                planProgress = Double(blockIndex + 1) / Double(max(1, blockStarts.count))
+                planProgress = 0.05 + 0.95 * Double(blockIndex + 1) / Double(max(1, blockStarts.count))
             }
 
-            let orderedWorkouts = workouts.sorted { $0.day < $1.day }
-            let qualityDates = orderedWorkouts.filter {
-                $0.intervals.enabled ||
-                $0.title.localizedCaseInsensitiveContains("темп") ||
-                $0.title.localizedCaseInsensitiveContains("интервал")
-            }.map(\.day)
-            if qualityDates.count > 1 {
-                for index in 1..<qualityDates.count {
-                    let days = calendar.dateComponents([.day], from: qualityDates[index - 1], to: qualityDates[index]).day ?? 99
-                    if days <= 1 { throw CoachAIError.unsafePlan }
+            var orderedWorkouts = workouts.sorted { $0.day < $1.day }
+            var lastQualityDate: Date?
+            for index in orderedWorkouts.indices {
+                let workout = orderedWorkouts[index]
+                let isQuality = workout.intervals.enabled ||
+                    workout.title.localizedCaseInsensitiveContains("темп") ||
+                    workout.title.localizedCaseInsensitiveContains("интервал")
+                guard isQuality else { continue }
+                if let previous = lastQualityDate,
+                   (calendar.dateComponents([.day], from: previous, to: workout.day).day ?? 99) <= 1 {
+                    orderedWorkouts[index].title = "Лёгкий бег"
+                    orderedWorkouts[index].intervals = IntervalPlan()
+                    orderedWorkouts[index].explanation += " Качественная часть автоматически заменена лёгким бегом, чтобы сохранить восстановление между нагрузками."
+                } else {
+                    lastQualityDate = workout.day
                 }
             }
             let rationale = Self.cleanModelOutput(duration.rationale)
@@ -356,6 +367,23 @@ final class CoachAIManager: ObservableObject {
         return value
     }
 
+    private static func downgradeToEasy(_ index: Int, items: inout [AIWorkout], reason: String) {
+        items[index].type = "Лёгкий бег"
+        items[index].intervals = nil
+        items[index].explanation += " \(reason)"
+    }
+
+    private static func isLongRun(_ item: AIWorkout) -> Bool {
+        item.type.localizedCaseInsensitiveContains("дл") ||
+        item.type.localizedCaseInsensitiveContains("long")
+    }
+
+    private static func isQualityRun(_ item: AIWorkout) -> Bool {
+        item.intervals != nil ||
+        item.type.localizedCaseInsensitiveContains("темп") ||
+        item.type.localizedCaseInsensitiveContains("интервал")
+    }
+
     private static func decodeBlock(
         _ raw: String,
         startWeek: Int,
@@ -376,74 +404,115 @@ final class CoachAIManager: ObservableObject {
         guard decoded.workouts.count == allowedKeys.count else { throw CoachAIError.incompletePlan }
 
         var seen = Set<String>()
-        var weeklyTotals: [Int: Double] = [:]
-        var weeklyLongRun: [Int: Double] = [:]
-        var longRunCounts: [Int: Int] = [:]
-        var qualityDaysByWeek: [Int: [Date]] = [:]
-        var result: [CoachWorkout] = []
-
-        for item in decoded.workouts {
+        var items = decoded.workouts
+        for index in items.indices {
+            let item = items[index]
             let key = "\(item.week)-\(item.weekday)"
             guard (startWeek...endWeek).contains(item.week),
                   settings.weekdays.contains(item.weekday),
                   allowedKeys.contains(key),
                   seen.insert(key).inserted,
                   item.distanceKm.isFinite, (0.5...45).contains(item.distanceKm),
-                  !item.type.isEmpty, !item.explanation.isEmpty else {
-                throw CoachAIError.unsafePlan
-            }
-
-            weeklyTotals[item.week, default: 0] += item.distanceKm
-            if item.type.localizedCaseInsensitiveContains("дл") || item.type.localizedCaseInsensitiveContains("long") {
-                weeklyLongRun[item.week] = max(weeklyLongRun[item.week] ?? 0, item.distanceKm)
-                longRunCounts[item.week, default: 0] += 1
-            }
-            if item.intervals != nil || item.type.localizedCaseInsensitiveContains("темп") ||
-                item.type.localizedCaseInsensitiveContains("интервал") {
-                if let date = schedule[key] { qualityDaysByWeek[item.week, default: []].append(date) }
+                  !item.type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !item.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CoachAIError.unsafePlan("проверь, что у каждой тренировки есть допустимый день, дистанция от 0,5 до 45 км и описание")
             }
 
             if let interval = item.intervals {
-                guard (0...1800).contains(interval.warmup),
-                      (15...1800).contains(interval.effort),
-                      (15...900).contains(interval.recovery),
-                      (1...12).contains(interval.repetitions),
-                      (0...1800).contains(interval.cooldown) else {
-                    throw CoachAIError.unsafePlan
+                let valid = (0...1800).contains(interval.warmup) &&
+                    (15...1800).contains(interval.effort) &&
+                    (15...900).contains(interval.recovery) &&
+                    (1...12).contains(interval.repetitions) &&
+                    (0...1800).contains(interval.cooldown)
+                if !valid {
+                    downgradeToEasy(index, items: &items, reason: "Интервальная часть исключена: её параметры не прошли проверку.")
                 }
             }
-
-            guard let date = schedule[key] else { throw CoachAIError.incompletePlan }
-            let intervals = item.intervals.map {
-                IntervalPlan(enabled: true, warmup: $0.warmup, effort: $0.effort, recovery: $0.recovery, repetitions: $0.repetitions, cooldown: $0.cooldown)
-            } ?? IntervalPlan()
-            result.append(CoachWorkout(day: date, title: item.type, kilometers: item.distanceKm, explanation: item.explanation, intervals: intervals))
         }
-
         guard seen == allowedKeys else { throw CoachAIError.incompletePlan }
+
         var previousVolume = previousWeekVolume
         for week in startWeek...endWeek {
-            let total = weeklyTotals[week] ?? 0
-            let longRun = weeklyLongRun[week] ?? 0
-            guard total > 0,
-                  total <= max(previousVolume * 1.15, previousVolume + 2),
-                  (longRun == 0 || (longRun <= total * 0.45 && (longRunCounts[week] ?? 0) <= 1)) else {
-                throw CoachAIError.unsafePlan
-            }
-            previousVolume = total
-        }
+            let indices = items.indices.filter { items[$0].week == week }
+            guard !indices.isEmpty else { throw CoachAIError.incompletePlan }
 
-        for weekDays in qualityDaysByWeek.values {
-            let sortedQuality = weekDays.sorted()
-            if sortedQuality.count > 2 { throw CoachAIError.unsafePlan }
-            if sortedQuality.count > 1 {
-                for index in 1..<sortedQuality.count {
-                    let days = calendar.dateComponents([.day], from: sortedQuality[index - 1], to: sortedQuality[index]).day ?? 99
-                    if days <= 1 { throw CoachAIError.unsafePlan }
+            // Keep at most one long run in a week. Other runs remain on their
+            // scheduled days but become easy sessions.
+            let longIndices = indices.filter { isLongRun(items[$0]) }
+            if longIndices.count > 1 {
+                let keep = longIndices.max { items[$0].distanceKm < items[$1].distanceKm }!
+                for index in longIndices where index != keep {
+                    downgradeToEasy(index, items: &items, reason: "Вторая длительная заменена лёгкой тренировкой.")
                 }
             }
+
+            // Correct an over-ambitious weekly total proportionally instead
+            // of rejecting the whole plan. The cap remains the same as the
+            // prompt: +15% or +2 km, whichever is more permissive.
+            let total = indices.reduce(0.0) { $0 + items[$1].distanceKm }
+            let maximumVolume = max(previousVolume * 1.15, previousVolume + 2)
+            if total > maximumVolume {
+                let scale = maximumVolume / total
+                for index in indices {
+                    items[index].distanceKm = max(0.5, items[index].distanceKm * scale)
+                    items[index].explanation += " Дистанция скорректирована приложением для постепенного увеличения недельной нагрузки."
+                }
+                let adjustedTotal = indices.reduce(0.0) { $0 + items[$1].distanceKm }
+                guard adjustedTotal <= maximumVolume + 0.01 else {
+                    throw CoachAIError.unsafePlan("даже минимальные дистанции всех назначенных тренировок превышают допустимый недельный объём")
+                }
+            }
+
+            // A long run may account for no more than 45% of weekly volume.
+            if let longIndex = indices.first(where: { isLongRun(items[$0]) }) {
+                let weekTotal = indices.reduce(0.0) { $0 + items[$1].distanceKm }
+                let otherRuns = weekTotal - items[longIndex].distanceKm
+                let maximumLongRun = otherRuns * 0.45 / 0.55
+                if items[longIndex].distanceKm > maximumLongRun {
+                    guard maximumLongRun >= 0.5 else {
+                        throw CoachAIError.unsafePlan("недостаточно лёгкого объёма, чтобы безопасно включить длительную тренировку")
+                    }
+                    items[longIndex].distanceKm = maximumLongRun
+                    items[longIndex].explanation += " Длительная дистанция уменьшена приложением, чтобы не превышать 45% недельного объёма."
+                }
+            }
+
+            // Limit quality sessions to two per week and never place them
+            // on consecutive days. Excess sessions are downgraded to easy.
+            let qualityIndices = indices.filter { isQualityRun(items[$0]) }.sorted {
+                let lhs = schedule["\(items[$0].week)-\(items[$0].weekday)"] ?? .distantPast
+                let rhs = schedule["\(items[$1].week)-\(items[$1].weekday)"] ?? .distantPast
+                return lhs < rhs
+            }
+            var acceptedQualityDates: [Date] = []
+            for index in qualityIndices {
+                guard let date = schedule["\(items[index].week)-\(items[index].weekday)"] else { continue }
+                let tooMany = acceptedQualityDates.count >= 2
+                let tooClose = acceptedQualityDates.last.map {
+                    (calendar.dateComponents([.day], from: $0, to: date).day ?? 99) <= 1
+                } ?? false
+                if tooMany || tooClose {
+                    downgradeToEasy(index, items: &items, reason: "Интенсивная часть заменена лёгким бегом для достаточного восстановления.")
+                } else {
+                    acceptedQualityDates.append(date)
+                }
+            }
+
+            previousVolume = indices.reduce(0.0) { $0 + items[$1].distanceKm }
+            guard previousVolume > 0 else {
+                throw CoachAIError.unsafePlan("недельный объём должен быть больше нуля")
+            }
         }
-        return (result, previousVolume)
+
+        let workouts = items.compactMap { item -> CoachWorkout? in
+            guard let date = schedule["\(item.week)-\(item.weekday)"] else { return nil }
+            let interval = item.intervals
+            let intervals = interval.map {
+                IntervalPlan(enabled: true, warmup: $0.warmup, effort: $0.effort, recovery: $0.recovery, repetitions: $0.repetitions, cooldown: $0.cooldown)
+            } ?? IntervalPlan()
+            return CoachWorkout(day: date, title: item.type, kilometers: item.distanceKm, explanation: item.explanation, intervals: intervals)
+        }
+        return (workouts, previousVolume)
     }
 
     private static func jsonData(from raw: String) -> Data? {
@@ -543,7 +612,8 @@ enum CoachAIError: LocalizedError {
     case targetTooFar
     case invalidResponse
     case incompletePlan
-    case unsafePlan
+    case unsafePlan(String)
+    case planTimedOut
 
     var errorDescription: String? {
         switch self {
@@ -559,7 +629,8 @@ enum CoachAIError: LocalizedError {
         case .targetTooFar: "Дата старта дальше чем через год. Выбери более близкую дату или пока доверь ИИ определить базовый срок."
         case .invalidResponse: "ИИ вернул ответ в неверном формате. Попробуй ещё раз."
         case .incompletePlan: "ИИ создал неполный план. Попробуй ещё раз."
-        case .unsafePlan: "План не прошёл проверку ограничений нагрузки. Попробуй ещё раз."
+        case .unsafePlan(let reason): "ИИ предложил нагрузку, которую нельзя безопасно скорректировать: \(reason). Попробуй ещё раз или измени параметры подготовки."
+        case .planTimedOut: "Составление плана заняло слишком много времени. Проверь интернет или выбери другую бесплатную модель и попробуй снова."
         }
     }
 }
