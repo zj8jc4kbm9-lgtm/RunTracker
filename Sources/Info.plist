@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>20</string>
-<key>CFBundleShortVersionString</key><string>0.13.2</string>
+<key>CFBundleVersion</key><string>22</string>
+<key>CFBundleShortVersionString</key><string>0.13.4</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Для записи маршрута и темпа пробежки.</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Для продолжения записи при заблокированном экране.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Для подключения нагрудного пульсометра.</string>

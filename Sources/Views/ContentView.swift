@@ -66,7 +66,7 @@ struct ContentView: View {
                 }
                 .tag(3)
 
-            CoachView(runs: store.runs, tracking: tracker.isTracking) { workout in
+            CoachView(runs: store.runs, tracking: tracker.isTracking, connected: networkMonitor.isConnected) { workout in
                 coachWorkout = workout
                 intervalPlan = workout.intervals
                 intervalPlan.save()
@@ -528,7 +528,8 @@ struct ContentView: View {
                     }.frame(height: 160)
                     .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: period)
                     .chartYAxisLabel("км")
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10),
+                                             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                         statisticsMetric(
                             title: "Всего пробежек",
                             value: "\(filteredRuns.count)",
@@ -597,6 +598,10 @@ struct ContentView: View {
         ]
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var statTitleHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .caption) private var statUnitHeight: CGFloat = 18
+
     private func statisticsMetric(title: String, value: String, unit: String) -> some View {
         VStack(spacing: 4) {
             Text(title)
@@ -605,7 +610,7 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
-                .frame(height: 38)
+                .frame(height: statTitleHeight)
             Text(value)
                 .font(.system(size: 30, weight: .semibold, design: .rounded))
                 .monospacedDigit()
@@ -617,12 +622,12 @@ struct ContentView: View {
             Text(unit.isEmpty ? " " : unit)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(height: 16)
+                .frame(height: statUnitHeight)
                 .accessibilityHidden(unit.isEmpty)
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
-        .frame(height: 120)
+        .frame(height: 62 + statTitleHeight + statUnitHeight)
         .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }

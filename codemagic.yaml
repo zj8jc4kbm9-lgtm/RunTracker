@@ -6,6 +6,17 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      - name: Check icon and training planner
+        script: |
+          set -eu
+          ICON=Sources/Assets.xcassets/AppIcon.appiconset/RunTrackerAppIcon.png
+          cmp "$ICON" Sources/Assets.xcassets/RunTrackerMark.imageset/RunTrackerMark.png
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$ICON"
+          xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" \
+            Sources/Models/{TrainingPlanner,CoachEngine,IntervalPlan,RunRecord}.swift \
+            Sources/Services/{RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
+            Tests/main.swift -o "$CM_BUILD_DIR/plan-tests"
+          "$CM_BUILD_DIR/plan-tests"
       - name: Generate Xcode project
         script: |
           set -e
@@ -27,5 +38,6 @@ workflows:
           mkdir -p Payload
           cp -R "$CM_BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/RunTracker.app" Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload RunTracker-unsigned.ipa
+          python3 Tests/verify_ipa.py RunTracker-unsigned.ipa
     artifacts:
       - RunTracker-unsigned.ipa

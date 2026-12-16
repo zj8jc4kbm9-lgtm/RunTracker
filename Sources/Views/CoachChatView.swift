@@ -19,6 +19,8 @@ struct CoachChatView: View {
     let planWeeks: Int?
     let planRationale: String?
     let tracking: Bool
+    let online: Bool
+    @State private var confirmClear = false
     @Binding var messages: [CoachChatMessage]
     let memoryNotes: String
     @State private var streamedText = ""
@@ -34,19 +36,22 @@ struct CoachChatView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Диалог с тренером")
                         .font(.headline)
-                    Text("Онлайн · бесплатная модель")
+                    Text(online ? "Онлайн · бесплатная модель" : "История на iPhone · чат без связи")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if !messages.isEmpty {
-                    Button("Очистить") {
-                        messages.removeAll()
-                        ai.resetConversation()
-                        error = nil
-                    }
-                    .font(.caption.weight(.medium))
-                    .disabled(busy)
+                    Button("Очистить") { confirmClear = true }
+                        .font(.caption.weight(.medium))
+                        .disabled(busy)
+                        .confirmationDialog("Удалить историю чата?", isPresented: $confirmClear, titleVisibility: .visible) {
+                            Button("Удалить", role: .destructive) {
+                                messages.removeAll()
+                                error = nil
+                            }
+                            Button("Отмена", role: .cancel) {}
+                        }
                 }
             }
 
@@ -118,7 +123,7 @@ struct CoachChatView: View {
                 TextField("Напиши тренеру…", text: $question, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(busy || tracking || ai.isGeneratingPlan)
+                    .disabled(!online || busy || tracking || ai.isGeneratingPlan)
                     .onSubmit { send() }
 
                 Button {
@@ -132,7 +137,7 @@ struct CoachChatView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(
-                    busy ||
+                    !online || busy ||
                     tracking ||
                     ai.isGeneratingPlan ||
                     question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -237,11 +242,11 @@ struct CoachChatView: View {
             .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .disabled(busy || tracking || ai.isGeneratingPlan)
+        .disabled(!online || busy || tracking || ai.isGeneratingPlan)
     }
 
     private func send(_ suppliedText: String? = nil) {
-        guard !busy, !tracking, !ai.isGeneratingPlan else { return }
+        guard online, !busy, !tracking, !ai.isGeneratingPlan else { return }
 
         let rawQuestion = suppliedText ?? question
         let query = String(rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
@@ -251,13 +256,14 @@ struct CoachChatView: View {
         question = ""
         error = nil
         streamedText = ""
-        messages.append(CoachChatMessage(role: .user, text: query))
+        let pending = CoachChatMessage(role: .user, text: query)
+        messages.append(pending)
         busy = true
 
         let engine = CoachEngine(settings: settings, runs: runs)
         let durationContext: String
         if let planWeeks {
-            durationContext = "ИИ рекомендовал срок подготовки: \(planWeeks) недель. Обоснование: \(planRationale ?? "не указано")."
+            durationContext = "Срок подготовки: \(planWeeks) недель. Обоснование: \(planRationale ?? "не указано")."
         } else if let raceDate = settings.raceDate {
             durationContext = "Дата целевого старта: \(raceDate.formatted(date: .numeric, time: .omitted)). План ещё не сгенерирован."
         } else {
@@ -307,10 +313,10 @@ struct CoachChatView: View {
                 }
                 try Task.checkCancellation()
                 messages.append(CoachChatMessage(role: .assistant, text: response))
-            } catch is CancellationError {
-                error = "Запрос отменён."
             } catch {
-                self.error = error.localizedDescription
+                messages.removeAll { $0.id == pending.id }
+                question = query
+                self.error = Task.isCancelled ? nil : error.localizedDescription
             }
         }
     }

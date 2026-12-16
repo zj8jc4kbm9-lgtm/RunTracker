@@ -11,6 +11,10 @@ private enum CoachSection: String, CaseIterable, Identifiable {
 struct CoachView: View {
     let runs: [RunRecord]
     let tracking: Bool
+    let connected: Bool
+    @State private var useAI = true
+    @State private var planJob: Task<Void, Never>?
+    private var onlinePlan: Bool { ai.isReady && connected && useAI }
     let apply: (CoachWorkout) -> Void
 
     @StateObject private var ai = CoachAIManager()
@@ -53,25 +57,24 @@ struct CoachView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
 
-                    if !ai.isReady {
-                        modelSetup
+                    sectionPicker
+                    if selectedSection == .plan {
+                        planSection
                     } else {
-                        sectionPicker
-
-                        if selectedSection == .chat {
+                        if !ai.isReady { modelSetup }
+                        if ai.isReady || !chatMessages.isEmpty {
                             CoachChatView(
                                 ai: ai,
                                 runs: runs,
                                 settings: settings,
                                 plan: plan,
-                                planWeeks: plan.isEmpty ? nil : settings.weeks,
+                                planWeeks: plan.isEmpty ? nil : weekCount,
                                 planRationale: durationRationale,
                                 tracking: tracking,
+                                online: ai.isReady && connected,
                                 messages: $chatMessages,
                                 memoryNotes: memoryNotes
                             )
-                        } else {
-                            planSection
                         }
                     }
                 }
@@ -87,7 +90,8 @@ struct CoachView: View {
                 }
             }
         }
-        .task { if ai.isReady { await ai.refreshModels() } }
+        .task(id: connected) { if connected && ai.isReady { await ai.refreshModels() } }
+        .onChange(of: tracking) { _, recording in if recording { planJob?.cancel() } }
         .sheet(isPresented: $showCoachOptions) { coachOptions }
         .onChange(of: runs.count) { _, _ in if !plan.isEmpty { planNeedsReview = true } }
         .onChange(of: chatMessages) { _, value in CoachPersistence.saveChat(value) }
@@ -127,7 +131,7 @@ struct CoachView: View {
 
             if ai.isReady {
                 HStack(spacing: 8) {
-                    Label("Онлайн", systemImage: "cloud")
+                    Label(connected ? "Онлайн" : "Офлайн", systemImage: connected ? "cloud" : "wifi.slash")
                     Text("·")
                     Text(String(format: "База %.1f км/нед", engine.baseline))
                         .monospacedDigit()
@@ -154,7 +158,10 @@ struct CoachView: View {
 
     private var planSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            preparationSettings
+            preparationSettings.disabled(isGeneratingPlan)
+            if isGeneratingPlan {
+                Button("Отменить составление плана", role: .cancel) { planJob?.cancel() }
+            }
 
             if let generationError {
                 Text(generationError)
@@ -175,7 +182,7 @@ struct CoachView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("План ещё не создан", systemImage: "calendar.badge.plus")
                         .font(.headline)
-                    Text("Укажи цель и доступные дни. ИИ-тренер оценит твою текущую базу, самостоятельно определит срок подготовки и составит план.")
+                    Text("Укажи цель и доступные дни. План можно создать без интернета и сохранить на iPhone.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -215,7 +222,11 @@ struct CoachView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Label("Параметры подготовки", systemImage: "target")
                     .font(.headline)
-                Text("Эти данные вместе с историей пробежек получает ИИ — отдельная настройка тренера не нужна.")
+                if ai.isReady && connected {
+                    Toggle("Подобрать стратегию с ИИ", isOn: $useAI)
+                        .tint(.runAccent)
+                }
+                Text(onlinePlan ? "Параметры и сводка пробежек отправятся в OpenRouter. Если сервис недоступен, iPhone рассчитает базовый план." : "Расчёт на iPhone без отправки данных. Подключение к ИИ не требуется.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -233,7 +244,7 @@ struct CoachView: View {
             if settings.raceDate != nil {
                 DatePicker("Дата соревнования", selection: raceDateBinding, in: Date()..., displayedComponents: .date)
             } else {
-                Text("Если даты нет, срок подготовки определит ИИ по цели и истории пробежек.")
+                Text("Без даты срок зависит от цели и текущего объёма.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -295,10 +306,14 @@ struct CoachView: View {
                 generationError = nil
                 isGeneratingPlan = true
 
-                Task {
-                    defer { isGeneratingPlan = false }
+                let requestedSettings = settings
+                let requestOnline = onlinePlan
+                planJob = Task {
+                    defer { isGeneratingPlan = false; planJob = nil }
                     do {
-                        let generated = try await ai.generatePlan(settings: settings, runs: runs, previousPlan: plan, memoryNotes: memoryNotes)
+                        let generated = try await ai.generatePlan(settings: requestedSettings, runs: runs, previousPlan: plan, memoryNotes: memoryNotes, useOnline: requestOnline)
+                        try Task.checkCancellation()
+                        guard settings == requestedSettings, !tracking else { return }
                         CoachPersistence.savePlan(generated)
                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8)) {
                             plan = generated.workouts
@@ -309,6 +324,8 @@ struct CoachView: View {
                             week = 0
                             generation += 1
                         }
+                    } catch is CancellationError {
+                        return
                     } catch {
                         generationError = error.localizedDescription
                     }
@@ -319,7 +336,7 @@ struct CoachView: View {
                         ProgressView().tint(.black)
                     }
                     Label(
-                        isGeneratingPlan ? "ИИ составляет план…" : (plan.isEmpty ? "Составить мой план" : "Обновить план по текущей форме"),
+                        isGeneratingPlan ? "Составляем план…" : (plan.isEmpty ? "Составить мой план" : "Обновить план"),
                         systemImage: "sparkles"
                     )
                 }
@@ -342,9 +359,7 @@ struct CoachView: View {
             .changeEffect(.shine(duration: 0.8), value: generation, isEnabled: !reduceMotion)
 
             if isGeneratingPlan {
-                ProgressView(value: ai.planProgress)
-                    .tint(.runAccent)
-                Text(ai.planProgress < 0.05 ? "ИИ оценивает текущую форму и срок подготовки…" : "ИИ составляет и проверяет план блоками. \(Int(ai.planProgress * 100))%")
+                Text("Подбираем стратегию. Ожидание ответа ИИ ограничено двумя попытками по 25 секунд.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -356,7 +371,7 @@ struct CoachView: View {
     private var generatedPlan: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Срок определил ИИ: \(settings.weeks) недель")
+                Text("Недель в плане — \(weekCount)")
                     .font(.headline)
                 if let durationRationale {
                     Text(durationRationale)

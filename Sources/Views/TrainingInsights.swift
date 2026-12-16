@@ -15,7 +15,9 @@ struct TrainingInsights: View {
         return runs.filter { interval.contains($0.startedAt) }
     }
     private var total: Double { weekRuns.reduce(0) { $0 + $1.distanceKilometers } }
-    private var fraction: Double { min(1, total / max(1, goal)) }
+    private var ratio: Double { max(0, total / max(1, goal)) }
+    private var fraction: Double { min(1, ratio) }
+    private var progressPercent: Int { Int((ratio * 100).rounded(.down)) }
     private var days: [Date] {
         let today = calendar.startOfDay(for: Date())
         return (0..<84).compactMap { calendar.date(byAdding: .day, value: $0 - 83, to: today) }
@@ -37,7 +39,7 @@ struct TrainingInsights: View {
                     } label: {
                         Image(systemName: "pencil")
                             .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(.secondary.opacity(0.1), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -53,7 +55,7 @@ struct TrainingInsights: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(String(format: "%.0f%%", total / max(1, goal) * 100))
+                    Text("\(progressPercent)%")
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                 }
                 GeometryReader { geometry in
@@ -64,9 +66,11 @@ struct TrainingInsights: View {
                     }
                 }
                 .frame(height: 8)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: fraction)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Прогресс недельной цели")
-                .accessibilityValue(String(format: "%.0f процентов", fraction * 100))
-                Text(total >= goal ? "Цель выполнена" : String(format: "Осталось %.1f км до цели", max(0, goal - total)))
+                .accessibilityValue("\(progressPercent)%")
+                Text(total >= goal ? "Цель выполнена" : String(format: "Осталось %.1f км до цели", ceil((goal - total) * 10) / 10))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -93,13 +97,18 @@ struct TrainingInsights: View {
             NavigationStack {
                 Form {
                     Section("Километров в неделю") {
+                        Slider(value: $draftGoal, in: 5...200, step: 5)
+                            .accessibilityLabel("Километров в неделю")
+                            .accessibilityValue("\(Int(draftGoal)) км")
                         Stepper(value: $draftGoal, in: 5...200, step: 5) { Text("\(Int(draftGoal)) км").monospacedDigit() }
+                        Text(total >= draftGoal ? "Эта цель уже выполнена" : String(format: "До цели на этой неделе осталось %.1f км", ceil((draftGoal - total) * 10) / 10))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }.navigationTitle("Недельная цель").navigationBarTitleDisplayMode(.inline).toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Отмена") { showGoal = false } }
                     ToolbarItem(placement: .confirmationAction) { Button("Готово") { goal = draftGoal; showGoal = false } }
                 }
-            }.presentationDetents([.medium])
+            }.presentationDetents([.medium, .large])
         }
     }
 }
