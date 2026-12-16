@@ -7,7 +7,7 @@ struct TrainingInsights: View {
     @AppStorage("weeklyDistanceGoal") private var goal = 40.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showGoal = false
-    @State private var draftGoal = 40.0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var visible = false
     private var calendar: Calendar { .current }
     private var weekRuns: [RunRecord] {
@@ -15,7 +15,7 @@ struct TrainingInsights: View {
         return runs.filter { interval.contains($0.startedAt) }
     }
     private var total: Double { weekRuns.reduce(0) { $0 + $1.distanceKilometers } }
-    private var ratio: Double { max(0, total / max(1, goal)) }
+    private var ratio: Double { max(0, total / max(0.1, goal)) }
     private var fraction: Double { min(1, ratio) }
     private var progressPercent: Int { Int((ratio * 100).rounded(.down)) }
     private var days: [Date] {
@@ -28,54 +28,7 @@ struct TrainingInsights: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 13) {
-                HStack {
-                    Label("Цель на неделю", systemImage: "target")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Button {
-                        draftGoal = goal
-                        showGoal = true
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .background(.secondary.opacity(0.1), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Изменить недельную цель")
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(String(format: "%.1f", total))
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                    Text(String(format: "/ %.0f км", goal))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(progressPercent)%")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                }
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.12))
-                        Capsule().fill(Color.runAccent)
-                            .frame(width: geometry.size.width * (visible ? fraction : 0))
-                    }
-                }
-                .frame(height: 8)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: fraction)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Прогресс недельной цели")
-                .accessibilityValue("\(progressPercent)%")
-                Text(total >= goal ? "Цель выполнена" : String(format: "Осталось %.1f км до цели", ceil((goal - total) * 10) / 10))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(16)
-            .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+            goalCard
             VStack(alignment: .leading, spacing: 12) {
                 Text("Календарь активности").font(.headline)
                 Text("Последние 12 недель").font(.caption).foregroundStyle(.secondary)
@@ -93,22 +46,170 @@ struct TrainingInsights: View {
             }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
         }
         .onAppear { withAnimation(reduceMotion ? nil : .spring(response: 0.9, dampingFraction: 0.8)) { visible = true } }
+        .sensoryFeedback(.success, trigger: goal)
         .sheet(isPresented: $showGoal) {
-            NavigationStack {
-                Form {
-                    Section("Километров в неделю") {
-                        Slider(value: $draftGoal, in: 5...200, step: 5)
-                            .accessibilityLabel("Километров в неделю")
-                            .accessibilityValue("\(Int(draftGoal)) км")
-                        Stepper(value: $draftGoal, in: 5...200, step: 5) { Text("\(Int(draftGoal)) км").monospacedDigit() }
-                        Text(total >= draftGoal ? "Эта цель уже выполнена" : String(format: "До цели на этой неделе осталось %.1f км", ceil((draftGoal - total) * 10) / 10))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.navigationTitle("Недельная цель").navigationBarTitleDisplayMode(.inline).toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Отмена") { showGoal = false } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Готово") { goal = draftGoal; showGoal = false } }
-                }
-            }.presentationDetents([.medium, .large])
+            WeeklyGoalEditor(goal: goal, total: total) { goal = $0 }
         }
+    }
+
+    private var goalCard: some View {
+        Button {
+            showGoal = true
+        } label: {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+                : AnyLayout(HStackLayout(spacing: 16))
+            layout {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("ЦЕЛЬ НА НЕДЕЛЮ")
+                            .font(.caption2.weight(.heavy)).tracking(1.3)
+                        Image(systemName: "pencil").font(.caption.bold())
+                    }
+                    .foregroundStyle(Color.runAccent)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) { distance }
+                        VStack(alignment: .leading, spacing: 2) { distance }
+                    }
+                    Text(WeeklyGoal.remaining(goal, total: total))
+                        .font(.subheadline)
+                        .foregroundStyle(total >= goal ? Color.runAccent : .white.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                ZStack {
+                    Circle().stroke(.white.opacity(0.11), lineWidth: 9)
+                    Circle().trim(from: 0, to: visible ? fraction : 0)
+                        .stroke(Color.runAccent, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: fraction)
+                    Text("\(progressPercent)%")
+                        .font(.title3.bold().monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                        .padding(9)
+                }
+                .frame(width: 92, height: 92)
+                .padding(5)
+            }
+            .foregroundStyle(.white)
+            .padding(20)
+            .background {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(LinearGradient(colors: [Color.runPanel, .black], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .strokeBorder(.white.opacity(0.12))
+                    }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Цель на неделю")
+        .accessibilityValue("\(WeeklyGoal.label(total)) из \(WeeklyGoal.label(goal)) км, \(progressPercent)%")
+        .accessibilityHint("Изменить недельную цель")
+    }
+
+    @ViewBuilder private var distance: some View {
+        Text(WeeklyGoal.label(total))
+            .font(.system(size: 34, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+        Text("из \(WeeklyGoal.label(goal)) км")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white.opacity(0.72))
+    }
+}
+
+private struct WeeklyGoalEditor: View {
+    let total: Double
+    let save: (Double) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @State private var tick = 0
+
+    init(goal: Double, total: Double, save: @escaping (Double) -> Void) {
+        self.total = total
+        self.save = save
+        _draft = State(initialValue: WeeklyGoal.label(goal))
+    }
+
+    private var value: Double? { WeeklyGoal.parse(draft) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    HStack(spacing: 12) {
+                        adjust(-1)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            TextField("0", text: $draft)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                                .font(.system(size: 38, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .minimumScaleFactor(0.55)
+                                .accessibilityLabel("Километров в неделю")
+                            Text("км").font(.headline).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
+                        adjust(1)
+                    }
+                    Slider(value: Binding(
+                        get: { max(1, value ?? 1) },
+                        set: { draft = WeeklyGoal.label($0) }
+                    ), in: 1...200, step: 1)
+                    .accessibilityLabel("Цель в целых километрах")
+
+                    if let value {
+                        Text(WeeklyGoal.remaining(value, total: total))
+                            .font(.headline).foregroundStyle(Color.runAccent)
+                        Text("Кнопки меняют цель на 1 км. Для точного значения нажми на число и введи, например, 7,5.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Введи от 0,1 до 200 км с одной цифрой после запятой или целое число.")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .font(.subheadline)
+                .padding(22)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Цель на неделю")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        guard let value else { return }
+                        save(value)
+                        dismiss()
+                    }
+                    .disabled(value == nil)
+                }
+            }
+        }
+        .tint(.runAccent)
+        .sensoryFeedback(.selection, trigger: tick)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func adjust(_ amount: Double) -> some View {
+        let next = (value ?? 0) + amount
+        return Button {
+            draft = WeeklyGoal.label(next)
+            tick += 1
+        } label: {
+            Image(systemName: amount > 0 ? "plus" : "minus")
+                .font(.title3.bold())
+                .frame(width: 48, height: 48)
+                .background(Color.runAccent.opacity(0.14), in: Circle())
+        }
+        .disabled(value == nil || !WeeklyGoal.limits.contains(next))
+        .accessibilityLabel(amount > 0 ? "Добавить километр" : "Убавить километр")
     }
 }

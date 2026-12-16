@@ -76,7 +76,10 @@ struct ContentView: View {
             .tabItem { Label("Тренер", systemImage: "sparkles") }
             .tag(4)
         }
-        .tint(Color.primary)
+        .tint(Color.runAccent)
+        .sensoryFeedback(.selection, trigger: selectedTab)
+        .allowsHitTesting(!showLaunchSplash)
+        .accessibilityHidden(showLaunchSplash)
         .overlay {
             if showLaunchSplash {
                 LaunchSplashView {
@@ -213,7 +216,7 @@ struct ContentView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "speaker.wave.2.fill")
                                     .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color.runAccent)
                                     .frame(width: 38, height: 38)
                                     .background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
 
@@ -269,9 +272,10 @@ struct ContentView: View {
                     } label: {
                         Label("Инструменты тренировки", systemImage: "slider.horizontal.3")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary, Color.runAccent)
                     }
                     .padding(14)
-                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+                    .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 18))
                     if !tracker.isTracking {
                         Picker("Маршрут", selection: $selectedRouteID) {
                             Text("Без маршрута").tag(UUID?.none)
@@ -376,12 +380,12 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    HStack(spacing: 0) {
+                    HStack(spacing: 10) {
                         metric(title: "Расстояние", value: String(format: "%.2f", tracker.distanceMeters / 1_000), unit: "км")
                         metric(title: "Время", value: Self.timeString(tracker.elapsedSeconds), unit: "")
                     }
 
-                    HStack(spacing: 0) {
+                    HStack(spacing: 10) {
                         metric(title: "Средний темп", value: Self.paceString(
                             tracker.distanceMeters >= 10
                                 ? tracker.elapsedSeconds / (tracker.distanceMeters / 1_000)
@@ -392,7 +396,7 @@ struct ContentView: View {
 
                     if let route = selectedRoute {
                         let remaining = max(0, route.distanceMeters - tracker.distanceMeters)
-                        HStack(spacing: 0) {
+                        HStack(spacing: 10) {
                             metric(title: "Осталось", value: String(format: "%.2f", remaining / 1000), unit: "км")
                             metric(title: "Прогноз финиша", value: tracker.distanceMeters > 50 ? Self.timeString(tracker.elapsedSeconds + remaining * tracker.elapsedSeconds / tracker.distanceMeters) : "—", unit: "общее время")
                         }
@@ -407,6 +411,8 @@ struct ContentView: View {
                                         .frame(maxWidth: .infinity)
                                 }
                                 .modifier(RunGlassButton(prominent: true))
+                                .tint(.runAccent)
+                                .foregroundStyle(.black)
                             } else {
                                 Button {
                                     tracker.pause()
@@ -628,7 +634,7 @@ struct ContentView: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .frame(height: 62 + statTitleHeight + statUnitHeight)
-        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }
 
@@ -652,7 +658,7 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
-        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 16))
     }
 
     static func timeString(_ seconds: TimeInterval) -> String {

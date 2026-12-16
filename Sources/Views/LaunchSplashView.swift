@@ -1,58 +1,65 @@
 import SwiftUI
+import UIKit
 
 struct LaunchSplashView: View {
     let onFinish: () -> Void
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var routeProgress: CGFloat = 0
-    @State private var logoScale: CGFloat = 0.94
-    @State private var logoOpacity = 0.0
-    @State private var overlayOpacity = 1.0
+    @State private var entered = false
+    @State private var climbed = false
+    @State private var leaving = false
+    @State private var firstBeat = false
+    @State private var lastBeat = false
+
+    private var mark: some View {
+        Image("RunTrackerMark").resizable().scaledToFit()
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            // Reveal the original trail from the foreground to the summit.
-            // Both layers use exactly the same artwork and aspect ratio.
-            Image("RunTrackerMark")
-                .resizable()
-                .scaledToFit()
-                .saturation(0)
+            mark
+                .saturation(reduceMotion ? 1 : 0)
                 .overlay {
-                    Image("RunTrackerMark")
-                        .resizable()
-                        .scaledToFit()
-                        .mask {
-                            LinearGradient(colors: [.clear, .white],
-                                           startPoint: UnitPoint(x: 0.5, y: 0.66 - routeProgress * 0.40),
-                                           endPoint: UnitPoint(x: 0.5, y: 0.71 - routeProgress * 0.40))
+                    if !reduceMotion {
+                        mark.mask {
+                            GeometryReader { proxy in
+                                // Move a feathered edge up the trail, using the original pixels.
+                                LinearGradient(stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .white, location: 0.09),
+                                    .init(color: .white, location: 1)
+                                ], startPoint: .top, endPoint: .bottom)
+                                .offset(y: proxy.size.height * (climbed ? 0.22 : 0.66))
+                            }
                         }
+                    }
                 }
                 .frame(maxWidth: 450)
-                .scaleEffect(logoScale)
-                .opacity(logoOpacity)
+                .scaleEffect(reduceMotion ? 1 : (leaving ? 1.035 : (entered ? 1 : 0.90)))
+                .opacity(entered || reduceMotion ? 1 : 0)
         }
-        .opacity(overlayOpacity)
+        .opacity(leaving ? 0 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("RunTracker")
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.45), trigger: firstBeat)
+        .sensoryFeedback(.impact(weight: .medium, intensity: 0.65), trigger: lastBeat)
         .task {
             do {
                 if reduceMotion {
-                    logoScale = 1
-                    logoOpacity = 1
-                    routeProgress = 1
-                    try await Task.sleep(for: .milliseconds(350))
+                    try await Task.sleep(for: .milliseconds(300))
                 } else {
-                    withAnimation(.easeOut(duration: 0.45)) {
-                        logoScale = 1
-                        logoOpacity = 1
-                    }
-                    try await Task.sleep(for: .milliseconds(160))
-                    withAnimation(.easeInOut(duration: 1.15)) { routeProgress = 1 }
-                    try await Task.sleep(for: .milliseconds(1340))
+                    withAnimation(.timingCurve(0.20, 0.65, 0.25, 1, duration: 0.78)) { entered = true }
+                    try await Task.sleep(for: .milliseconds(260))
+                    withAnimation(.easeInOut(duration: 1.28)) { climbed = true }
+                    try await Task.sleep(for: .milliseconds(170))
+                    if UIApplication.shared.applicationState == .active { firstBeat = true }
+                    try await Task.sleep(for: .milliseconds(940))
+                    if UIApplication.shared.applicationState == .active { lastBeat = true }
+                    try await Task.sleep(for: .milliseconds(290))
                 }
-                withAnimation(.easeOut(duration: 0.24)) { overlayOpacity = 0 }
-                try await Task.sleep(for: .milliseconds(250))
+                let fade = reduceMotion ? 180 : 420
+                withAnimation(.easeInOut(duration: Double(fade) / 1000)) { leaving = true }
+                try await Task.sleep(for: .milliseconds(fade))
                 onFinish()
             } catch { return }
         }

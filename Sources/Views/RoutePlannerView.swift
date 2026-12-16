@@ -112,8 +112,8 @@ struct RoutePlannerView: View {
                         Spacer()
                         Button { center() } label: {
                             Image(systemName: "location.fill").frame(width: 44, height: 44)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 12))
-                        }.foregroundStyle(.black)
+                                .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 12))
+                        }.foregroundStyle(Color.runAccent)
                         .accessibilityLabel("Моё местоположение")
                     }
                     Spacer()
@@ -164,7 +164,7 @@ struct RoutePlannerView: View {
                     .disabled(busy || coordinates.count < 2)
             }
         }
-        .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 18))
+        .padding(14).background(Color.runPanel, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private var savedList: some View {
@@ -346,4 +346,3 @@ private struct PlannedRouteDetailView: View {
         }
     }
 }
-

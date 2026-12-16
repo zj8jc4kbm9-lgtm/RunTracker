@@ -64,3 +64,18 @@ for days in [27, 28, 29, 30, 364, 365] {
     }
 }
 print("PASS: \(checks) plans plus calendar, provider response and input checks")
+
+for input in ["0", "-1", "200,1", "2.75", "7,", "1e2", "NaN", ""] {
+    precondition(WeeklyGoal.parse(input) == nil)
+}
+for input in ["7,5", " 7.5 "] {
+    precondition(WeeklyGoal.parse(input) == 7.5)
+}
+for tenths in 1...2000 {
+    let km = Double(tenths) / 10
+    precondition(WeeklyGoal.parse(WeeklyGoal.label(km)) == km)
+}
+precondition(WeeklyGoal.remaining(7.5, total: 7.5) == "Цель выполнена")
+precondition(WeeklyGoal.remaining(7.5, total: 7.49) == "Осталось меньше 100 м")
+precondition(WeeklyGoal.remaining(7.5, total: 7.3) == "Осталось 0,2 км")
+print("PASS: 2000 weekly targets, decimal input, bounds and remaining distance")
