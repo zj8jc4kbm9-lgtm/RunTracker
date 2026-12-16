@@ -187,8 +187,8 @@ struct OfflineMapsView: View {
         let region = MLNTilePyramidOfflineRegion(
             styleURL: OfflineMapStyle.url,
             bounds: bounds,
-            fromZoomLevel: 11,
-            toZoomLevel: 16
+            fromZoomLevel: 10,
+            toZoomLevel: 15
         )
         let context = Data("route:\(route.id.uuidString)|\(route.name)".utf8)
 
