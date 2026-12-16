@@ -102,14 +102,14 @@ enum OpenRouterClient {
 
     @MainActor
     static func complete(key: String, model: String, messages: [CoachOnlineMessage],
-                         stream: Bool, maxTokens: Int,
+                         stream: Bool, maxTokens: Int, timeoutInterval: TimeInterval = 120,
                          onText: ((String) -> Void)? = nil) async throws -> String {
         guard model == CoachOnlineModel.automatic.id || model.hasSuffix(":free") else {
             throw CoachOnlineError(message: "Разрешены только бесплатные модели.")
         }
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 120
+        request.timeoutInterval = timeoutInterval
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("RunTracker Coach", forHTTPHeaderField: "X-Title")
@@ -122,8 +122,16 @@ enum OpenRouterClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             try check(response)
             let result = try JSONDecoder().decode(Completion.self, from: data)
-            guard result.error == nil, let value = result.choices?.first?.message?.content, !value.isEmpty else {
-                throw CoachOnlineError(message: "Модель не вернула ответ. Попробуй другую бесплатную модель.")
+            if let providerError = result.error {
+                throw CoachOnlineError(message: "OpenRouter: \(providerError.message ?? "поставщик не вернул описание ошибки").")
+            }
+            guard let choice = result.choices?.first else {
+                throw CoachOnlineError(message: "Модель \(model) вернула пустой список ответов. Попробую другую бесплатную модель.")
+            }
+            guard let value = choice.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else {
+                let reason = choice.finishReason ?? "не указан"
+                throw CoachOnlineError(message: "Модель \(model) завершила запрос без текста (finish_reason: \(reason)). Попробую другую бесплатную модель.")
             }
             return value
         }
@@ -136,7 +144,9 @@ enum OpenRouterClient {
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { break }
             guard let event = try? JSONDecoder().decode(Completion.self, from: Data(payload.utf8)) else { continue }
-            if event.error != nil { throw CoachOnlineError(message: "Ответ модели прерван провайдером.") }
+            if let providerError = event.error {
+                throw CoachOnlineError(message: "OpenRouter: \(providerError.message ?? "ответ модели прерван провайдером").")
+            }
             if let delta = event.choices?.first?.delta?.content {
                 answer += delta
                 onText?(answer)
@@ -174,7 +184,12 @@ enum OpenRouterClient {
     private struct Completion: Decodable {
         let choices: [Choice]?
         let error: ServiceError?
-        struct Choice: Decodable { let message: Content?; let delta: Content? }
+        struct Choice: Decodable {
+            let message: Content?
+            let delta: Content?
+            let finishReason: String?
+            enum CodingKeys: String, CodingKey { case message, delta; case finishReason = "finish_reason" }
+        }
         struct Content: Decodable { let content: String? }
         struct ServiceError: Decodable { let message: String? }
     }
