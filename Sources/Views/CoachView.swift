@@ -344,7 +344,7 @@ struct CoachView: View {
             if isGeneratingPlan {
                 ProgressView(value: ai.planProgress)
                     .tint(.runAccent)
-                Text("ИИ-тренер формирует план блоками и проверяет нагрузку. \(Int(ai.planProgress * 100))%")
+                Text(ai.planProgress < 0.05 ? "ИИ оценивает текущую форму и срок подготовки…" : "ИИ составляет и проверяет план блоками. \(Int(ai.planProgress * 100))%")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
