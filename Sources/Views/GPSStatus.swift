@@ -49,17 +49,45 @@ struct GPSStatus: View {
 }
 
 struct StepRecoverySetting: View {
+    @ObservedObject var tracker: LocationTrackingManager
+    @State private var confirmReset = false
     @AppStorage("stepRecovery") private var enabled = false
     @State private var motion = CMPedometer()
     @State private var unavailable = false
     var body: some View {
         if CMPedometer.isStepCountingAvailable() {
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("Шагомер при потере GPS", isOn: $enabled)
+                Toggle("Шагомер и датчики движения", isOn: $enabled)
                     .font(.subheadline.weight(.semibold))
                 Text(unavailable ? "Разреши доступ к движению и фитнесу в настройках iPhone." :
-                    "Для пропусков дольше 12 секунд используем шаги и длину шага. Оценка останется на iPhone и будет отмечена в истории.")
+                    "При слабом GPS учитываем частоту шагов и движение iPhone. Пропуски дольше 12 секунд оцениваем по шагомеру.")
                     .font(.caption).foregroundStyle(.secondary)
+                if enabled || tracker.profile.count > 0 {
+                    Divider().padding(.vertical, 3)
+                    HStack {
+                        Label("Профиль шага", systemImage: "figure.run")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        if tracker.profile.count > 0 {
+                            Button("Сбросить") { confirmReset = true }
+                                .buttonStyle(.borderless).font(.caption)
+                        }
+                    }
+                    if enabled {
+                        Text("Сохранено участков: \(tracker.profile.count). Для каждого темпа нужны минимум три ровных участка с хорошим GPS.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Профиль хранится на этом iPhone без координат. Сброс не удалит тренировки.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .confirmationDialog("Сбросить профиль шага?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Сбросить профиль", role: .destructive) { tracker.clearProfile() }
+                Button("Отмена", role: .cancel) {}
+            }
+            .onAppear {
+                let access = CMPedometer.authorizationStatus()
+                unavailable = enabled && (access == .denied || access == .restricted)
             }
             .onChange(of: enabled) { _, on in
                 unavailable = false

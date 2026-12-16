@@ -5,11 +5,11 @@
 <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>26</string>
-<key>CFBundleShortVersionString</key><string>0.14.0</string>
+<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>0.15.0</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Для записи маршрута и темпа пробежки.</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Для продолжения записи при заблокированном экране.</string>
-<key>NSMotionUsageDescription</key><string>Шагомер помогает оценить дистанцию при потере GPS во время пробежки. Обработка выполняется на iPhone.</string>
+<key>NSMotionUsageDescription</key><string>Шаги и движение iPhone помогают распознавать остановки и уточнять дистанцию при слабом GPS. Профиль шага хранится на этом iPhone.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Для подключения нагрудного пульсометра.</string>
 <key>UIBackgroundModes</key><array><string>location</string><string>audio</string><string>bluetooth-central</string></array>
 <key>NSSupportsLiveActivities</key><true/>

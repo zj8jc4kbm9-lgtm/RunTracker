@@ -184,7 +184,7 @@ struct ContentView: View {
                     DisclosureGroup(isExpanded: $showTrainingTools) {
                         VStack(alignment: .leading, spacing: 14) {
                             paceCoach
-                            StepRecoverySetting().disabled(tracker.isTracking)
+                            StepRecoverySetting(tracker: tracker).disabled(tracker.isTracking)
                             IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
                             HStack(spacing: 12) {
                                 Image(systemName: "speaker.wave.2.fill")
@@ -333,7 +333,9 @@ struct ContentView: View {
                         }
                     } else {
                         Button {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { tracker.start(targetDistance: selectedRoute?.distanceMeters) }
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                                tracker.start(targetDistance: selectedRoute?.distanceMeters, path: selectedRoute?.coordinates ?? [])
+                            }
                         } label: {
                             Label("Начать тренировку", systemImage: "play.fill")
                                 .font(.headline)
@@ -605,6 +607,10 @@ private struct RunDetailView: View {
                         }
                     }
 
+                    ForEach(run.estimatedPaths ?? []) { estimate in
+                        MapPolyline(coordinates: estimate.path.map(\.coordinate))
+                            .stroke(.orange, style: StrokeStyle(lineWidth: 4, dash: [6, 5]))
+                    }
                     let lines = run.points.recordedLines
                     ForEach(lines.indices, id: \.self) { index in
                         MapPolyline(coordinates: lines[index])
@@ -643,6 +649,11 @@ private struct RunDetailView: View {
                         .padding(10)
                 }
 
+                if run.estimatedPaths?.isEmpty == false {
+                    Label("Оранжевый пунктир — вероятный путь по выбранному маршруту", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if let note = run.recoveryNote {
                     Label(note, systemImage: "location.slash")
                         .font(.footnote).foregroundStyle(.secondary)

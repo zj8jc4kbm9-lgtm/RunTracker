@@ -137,7 +137,7 @@ func testTracking() throws {
     let noise = (0...60).map { i in fix(i, Double(i * 3), i % 2 == 0 ? -2 : 2, accuracy: 12) }
     let raw = RouteGeometry.distance(of: noise.map(\.coordinate))
     let smooth = distance(replay(noise))
-    precondition(abs(smooth - 180) < 15 && abs(smooth - 180) < abs(raw - 180))
+    precondition(abs(smooth - 180) < 2 && abs(smooth - 180) < abs(raw - 180))
     let jumps = replay([fix(-1, 66), fix(0, 0), fix(0, 3), fix(1, 400), fix(2, 6),
                         fix(3, 10, accuracy: 80), fix(4, 12), fix(1005, 600)])
     precondition(jumps.count == 3 && abs(distance(jumps) - 12) < 1)
@@ -182,7 +182,114 @@ func testTracking() throws {
     let xml = try String(contentsOf: file, encoding: .utf8)
     precondition(xml.components(separatedBy: "<trkseg>").count == 4)
     print("PASS: GPS, turn, stop, jump, gap, stride, resume, GPX, maps. 300 m with switches:", distance(switched))
-    print("Simulated noisy 180 m track, raw vs filtered:", raw, smooth)
+    let improved = RunRefinement.refine(replay(noise))
+    let finalDistance = distance(improved.points)
+    precondition(abs(finalDistance - 180) < 1)
+    precondition(abs(finalDistance - smooth - improved.adjustment) < 0.0001)
+    precondition(improved.points.map(\.longitude) == replay(noise).map(\.longitude))
+    precondition(improved.points.map(\.latitude) == replay(noise).map(\.latitude))
+    print("Simulated noisy 180 m, raw / live / saved:", raw, smooth, finalDistance)
+
+    let calibrated = StrideProfile.calibration(baseline[0...60])!
+    precondition(abs(calibrated.meters - 180) < 1)
+    var dirty = baseline
+    dirty[33].source = .steps
+    precondition(StrideProfile.calibration(dirty[0...60]) == nil)
+    dirty[33].source = nil
+    dirty[33].speed = 0
+    precondition(StrideProfile.calibration(dirty[0...60]) == nil)
+    var profile = StrideProfile()
+    for _ in 0..<2 { precondition(profile.learn(steps: 150, meters: 180, seconds: 60)) }
+    precondition(profile.length(cadence: 2.5, speedHint: 3) == nil)
+    precondition(profile.learn(steps: 150, meters: 180, seconds: 60))
+    for _ in 0..<3 { precondition(profile.learn(steps: 150, meters: 120, seconds: 60)) }
+    let decodedProfile = try JSONDecoder().decode(StrideProfile.self, from: JSONEncoder().encode(profile))
+    precondition(decodedProfile.count == 6)
+    precondition(decodedProfile.length(cadence: 2.5, speedHint: 3) == 1.2)
+    precondition(decodedProfile.length(cadence: 2.5, speedHint: 2) == 0.8)
+    precondition(decodedProfile.length(cadence: 2.5, speedHint: nil) == nil)
+    precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: 86, seconds: 30) == 90)
+    precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: 61, seconds: 30) == 60)
+    precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: nil, seconds: 30) == nil)
+    precondition(!profile.learn(steps: 25, meters: 300, seconds: 60))
+    for _ in 0..<80 { _ = profile.learn(steps: 150, meters: 180, seconds: 60) }
+    precondition(profile.count <= 60 && profile.length(cadence: 2.5, speedHint: 2) == 0.8)
+
+    var state = MotionEvidence()
+    state.cadenceTime = epoch
+    state.cadence = 2.5
+    state.speedHint = 3
+    precondition(state.walkingSpeed(at: epoch, using: profile) == 3)
+    precondition(state.walkingSpeed(at: epoch.addingTimeInterval(6), using: profile) == nil)
+    for i in 0...25 {
+        state.observe(acceleration: 0.01, rotation: 0.03, at: epoch.addingTimeInterval(Double(i) / 10))
+    }
+    precondition(state.stationary(at: epoch.addingTimeInterval(2.5)))
+    precondition(!state.stationary(at: epoch.addingTimeInterval(6)))
+    state.observe(acceleration: 0.01, rotation: 0.7, at: epoch.addingTimeInterval(2.6))
+    precondition(!state.stationary(at: epoch.addingTimeInterval(2.6)))
+    var stationaryFilter = DistanceFilter(), cadenceFilter = DistanceFilter()
+    var stationaryDistance = 0.0, cadenceDistance = 0.0
+    for i in 0...60 {
+        var still = fix(i, i % 2 == 0 ? 0 : 7, accuracy: 9)
+        still.speed = nil
+        still.speedAccuracy = nil
+        var quiet = MotionEvidence()
+        quiet.quietSince = epoch.addingTimeInterval(-5)
+        quiet.sampleTime = still.timestamp
+        let halted = stationaryFilter.accept(still, since: epoch, elapsed: 0, now: still.timestamp,
+                                             resuming: false, motion: quiet)
+        stationaryDistance += halted?.distanceFromPreviousMeters ?? 0
+        var running = noise[i]
+        running.speed = nil
+        running.speedAccuracy = nil
+        state.cadenceTime = running.timestamp
+        let active = cadenceFilter.accept(running, since: epoch, elapsed: 0, now: running.timestamp,
+                                          resuming: false, motion: state, profile: profile)
+        cadenceDistance += active?.distanceFromPreviousMeters ?? 0
+    }
+    precondition(stationaryDistance == 0 && abs(cadenceDistance - 180) < 4)
+    print("PASS: stride profiles, stale sensors, device at rest and cadence without speed:", stationaryDistance, cadenceDistance)
+
+    var gapPoints = recovered
+    gapPoints[2].source = .steps
+    gapPoints[2].distanceFromPreviousMeters = 150
+    let route = [0.0, 60, 110, 180].map { PlannedRouteCoordinate(fix(0, $0).coordinate) }
+    let estimated = EstimatedPath.matches(points: gapPoints, plan: route)
+    precondition(estimated.count == 1 && estimated[0].path.count == 4)
+    precondition(EstimatedPath.matches(points: recovered, plan: route).isEmpty)
+    precondition(EstimatedPath.matches(points: gapPoints, plan: route + Array(route.reversed())).isEmpty)
+    gapPoints[2].distanceFromPreviousMeters = 80
+    precondition(EstimatedPath.matches(points: gapPoints, plan: route).isEmpty)
+    precondition(RunRefinement.refine(gapPoints).adjustment == 0)
+    precondition(RunRefinement.refine(replay(turn)).adjustment == 0)
+    let bends = (0...200).map { i -> RoutePoint in
+        let angle = Double(i) * 2 * Double.pi / 100
+        return fix(i, cos(angle) * 50, sin(angle) * 50, accuracy: 9, speed: .pi)
+    }
+    let laps = distance(RunRefinement.refine(replay(bends)).points)
+    precondition(abs(laps - 200 * Double.pi) < 3)
+    print("PASS: ambiguous routes, step mismatch, breaks and two 50 m radius laps:", laps)
+    var mixed: [RoutePoint] = []
+    var truth = 0.0, lastSpeed = 2.8
+    for i in 0...600 {
+        let t = Double(i)
+        let actual = 2.8 + 0.65 * sin(t / 18)
+        if i > 0 { truth += (actual + lastSpeed) * 0.5 }
+        lastSpeed = actual
+        let obscured = (i / 60) % 2 == 1
+        let amplitude = obscured ? 2.0 : 0.3
+        let observed = actual + 0.22 * sin(1.7 * t) + 0.07 * cos(t / 3)
+        var sample = fix(i, truth + 0.4 * sin(t), amplitude * cos(t * 1.8),
+                         accuracy: obscured ? 13 : 4, speed: observed)
+        sample.speedAccuracy = 0.4
+        mixed.append(sample)
+    }
+    let changing = replay(mixed, switchMaps: true)
+    let mixedResult = RunRefinement.refine(changing)
+    precondition(abs(distance(mixedResult.points) - truth) < truth * 0.025)
+    precondition(changing.recoveryNote() == nil)
+    print("PASS: changing speed and GPS quality, reference / live / saved:", truth, distance(changing), distance(mixedResult.points))
 }
 
 try testTracking()

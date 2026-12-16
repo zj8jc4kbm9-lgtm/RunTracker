@@ -73,7 +73,17 @@ struct RunRecord: Codable, Identifiable {
     let points: [RoutePoint]
     var trailingGapMeters: Double? = nil
 
-    var recoveryNote: String? { points.recoveryNote(trailing: trailingGapMeters) }
+    var refinementMeters: Double? = nil
+    var estimatedPaths: [EstimatedPath]? = nil
+
+    var recoveryNote: String? {
+        var notes = [String]()
+        if let message = points.recoveryNote(trailing: trailingGapMeters) { notes.append(message) }
+        if let change = refinementMeters, abs(change) >= 0.5 {
+            notes.append(String(format: "Уточнение после финиша: %+.0f м", change))
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
 
     var averagePaceSecondsPerKilometer: Double? {
         guard distanceMeters >= 10 else { return nil }
@@ -276,4 +286,5 @@ struct ActiveRunSnapshot: Codable {
     let distanceMeters: Double
     let points: [RoutePoint]
     var trailingGapMeters: Double? = nil
+    var plannedPath: [PlannedRouteCoordinate]? = nil
 }

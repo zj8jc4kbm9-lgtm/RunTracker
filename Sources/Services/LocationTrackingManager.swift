@@ -30,7 +30,14 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     var recoveryNote: String? { points.recoveryNote(trailing: trailingGapMeters) }
     private let pedometer = CMPedometer()
     private var useMotion = false
-    private var stride: Double?
+    private let motion = RunningMotion()
+    private var plannedPath: [PlannedRouteCoordinate] = []
+    @Published private(set) var profile = StrideProfile.load()
+    func clearProfile() {
+        guard !isTracking else { return }
+        profile = StrideProfile()
+        profile.save()
+    }
     private var calibrationStart = 0
     private var calibrationPending = false
     private var segmentID = UUID()
@@ -73,10 +80,11 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         restoreCheckpointIfAvailable()
     }
 
-    func start(targetDistance: Double? = nil) {
+    func start(targetDistance: Double? = nil, path: [PlannedRouteCoordinate] = []) {
         guard !isTracking else { return }
         errorMessage = nil
         self.targetDistance = targetDistance
+        plannedPath = path
         pendingStart = true
 
         switch locationManager.authorizationStatus {
@@ -102,6 +110,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         accumulatedSeconds = elapsedSeconds
         activeSegmentStartedAt = nil
         isPaused = true
+        motion.stop()
         voice.stop()
 
         locationManager.stopUpdatingLocation()
@@ -140,13 +149,22 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
         locationManager.allowsBackgroundLocationUpdates = false
 
+        // Freeze the input before moving geometry work off the UI thread.
+        pendingQueries.removeAll()
+        let captured = points
+        let plan = plannedPath
+        let (refined, paths) = await Task.detached(priority: .userInitiated) {
+            (RunRefinement.refine(captured), EstimatedPath.matches(points: captured, plan: plan))
+        }.value
         let record = RunRecord(
             id: workoutID,
             startedAt: workoutStartedAt ?? Date(),
             duration: elapsedSeconds,
-            distanceMeters: distanceMeters,
-            points: points,
-            trailingGapMeters: trailingGapMeters
+            distanceMeters: max(0, distanceMeters + refined.adjustment),
+            points: refined.points,
+            trailingGapMeters: trailingGapMeters,
+            refinementMeters: refined.adjustment,
+            estimatedPaths: paths.isEmpty ? nil : paths
         )
 
         guard save(record) else {
@@ -159,6 +177,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             return nil
         }
         voice.stop()
+        distanceMeters = record.distanceMeters
+        points = record.points
+        plannedPath = []
         liveActivity.end(distance: distanceMeters, elapsed: elapsedSeconds)
 
         isTracking = false
@@ -309,6 +330,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         announcedKilometer = Int(distanceMeters / 1000)
         points = snapshot.points
         trailingGapMeters = snapshot.trailingGapMeters
+        plannedPath = snapshot.plannedPath ?? []
         activeSegmentStartedAt = nil
         isTracking = true
         isPaused = true
@@ -324,7 +346,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             elapsedSeconds: elapsedSeconds,
             distanceMeters: distanceMeters,
             points: points,
-            trailingGapMeters: trailingGapMeters
+            trailingGapMeters: trailingGapMeters,
+            plannedPath: plannedPath.isEmpty ? nil : plannedPath
         )
 
         do {
@@ -392,7 +415,8 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                 lastFix = point
             }
             guard var accepted = filter.accept(point, since: start, elapsed: accumulatedSeconds,
-                                               now: now, resuming: !points.isEmpty) else { continue }
+                                               now: now, resuming: !points.isEmpty,
+                                               motion: motion.evidence, profile: profile) else { continue }
             let previous = points.last
             let startsSegment = previous == nil || accepted.source == .resume
             if startsSegment {
@@ -435,31 +459,33 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         segmentID = UUID()
         filter = DistanceFilter()
         lastFix = nil
-        stride = nil
         calibrationStart = points.count
         calibrationPending = false
-        motionUnavailable = false
-        useMotion = UserDefaults.standard.bool(forKey: "stepRecovery") && CMPedometer.isStepCountingAvailable()
+        let enabled = UserDefaults.standard.bool(forKey: "stepRecovery")
+        useMotion = enabled && CMPedometer.isStepCountingAvailable() && CMPedometer.authorizationStatus() == .authorized
+        motionUnavailable = enabled && !useMotion
+        if useMotion { motion.start() } else { motion.stop() }
     }
 
     private func calibrateStride() {
         guard let last = points.last else { return }
         let first = points[calibrationStart]
         guard last.timestamp.timeIntervalSince(first.timestamp) >= 60 else { return }
-        let meters = points[(calibrationStart + 1)...].reduce(0.0) { $0 + ($1.distanceFromPreviousMeters ?? 0) }
+        let window = points[calibrationStart...]
         calibrationStart = points.count - 1
-        guard meters >= 100 else { return }
+        guard let sample = StrideProfile.calibration(window) else { return }
         let id = segmentID
         calibrationPending = true
         pedometer.queryPedometerData(from: first.timestamp, to: last.timestamp) { [weak self] data, error in
-            let steps = data?.numberOfSteps.doubleValue ?? 0
+            let steps = data?.numberOfSteps.intValue ?? 0
             let failed = error != nil
             Task { @MainActor in
                 guard let self, self.segmentID == id else { return }
                 self.calibrationPending = false
-                self.motionUnavailable = failed
-                guard steps >= 50, (0.4...2.0).contains(meters / steps) else { return }
-                self.stride = meters / steps
+                guard self.isTracking, !failed else { return }
+                if self.profile.learn(steps: steps, meters: sample.meters, seconds: sample.seconds) {
+                    self.profile.save()
+                }
             }
         }
     }
@@ -478,7 +504,7 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         let id = workoutID
         let query = UUID()
         pendingQueries.insert(query)
-        let calibrated = stride
+        let calibrated = profile
         pedometer.queryPedometerData(from: from, to: to) { [weak self] data, error in
             let steps = data?.numberOfSteps.intValue
             let meters = data?.distance?.doubleValue
@@ -487,14 +513,20 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                       self.pendingQueries.remove(query) != nil else { return }
                 guard let steps else { self.motionUnavailable = true; return }
                 self.motionUnavailable = false
-                guard let estimate = DistanceFilter.stepEstimate(steps: steps, sensorMeters: meters,
-                                                                 stride: calibrated, seconds: duration) else { return }
+                guard let estimate = calibrated.gapEstimate(steps: steps, sensorMeters: meters,
+                                                            seconds: duration) else { return }
                 if edge && index == self.points.count {
                     self.trailingGapMeters = (self.trailingGapMeters ?? 0) + estimate
                     self.distanceMeters += estimate
                 } else {
                     guard self.points.indices.contains(index) else { return }
                     let prior = self.points[index].distanceFromPreviousMeters ?? 0
+                    // Late pedometer batches sometimes cover just part of a gap.
+                    if !edge && self.points[index].source == .straight {
+                        let uncertainty = self.points[index].horizontalAccuracy +
+                            (index > 0 ? self.points[index - 1].horizontalAccuracy : 0)
+                        guard estimate + uncertainty >= 0.9 * prior else { return }
+                    }
                     // A normal recovery replaces the provisional straight line.
                     // Edge queries cover separate, disjoint active periods.
                     let replacement = edge ? prior + estimate : estimate
