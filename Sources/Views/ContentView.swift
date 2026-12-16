@@ -539,9 +539,6 @@ struct ContentView: View {
                             value: String(format: "%.1f", filteredRuns.reduce(0) { $0 + $1.distanceKilometers }),
                             unit: "км"
                         )
-                    }
-
-                    HStack(spacing: 0) {
                         statisticsMetric(
                             title: "Самая длинная",
                             value: String(format: "%.2f", filteredRuns.map(\.distanceKilometers).max() ?? 0),
