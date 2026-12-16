@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import CoreMotion
 
 @MainActor
 final class LocationTrackingManager: NSObject, ObservableObject {
@@ -20,7 +21,21 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     private let voice = KilometerVoice()
     private var announcedKilometer = 0
-    private var rejectedFix: RoutePoint?
+    private var filter = DistanceFilter()
+    @Published private(set) var lastFix: RoutePoint?
+    @Published private(set) var motionUnavailable = false
+    private let pedometer = CMPedometer()
+    private var useMotion = false
+    private var stride: Double?
+    private var calibrationStart = 0
+    private var calibrationPending = false
+    private var segmentID = UUID()
+
+    var signalLost: Bool {
+        guard isTracking, !isPaused, let start = activeSegmentStartedAt else { return false }
+        let date = lastFix?.timestamp ?? start
+        return Date().timeIntervalSince(date) > DistanceFilter.gapSeconds
+    }
     private var workoutID = UUID()
     private var activePlan = IntervalPlan()
     private var lastStage = -1
@@ -49,7 +64,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         locationManager.delegate = self
         locationManager.activityType = .fitness
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
-        locationManager.distanceFilter = 3
+        locationManager.distanceFilter = kCLDistanceFilterNone
         locationManager.pausesLocationUpdatesAutomatically = false
         restoreCheckpointIfAvailable()
     }
@@ -96,7 +111,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
 
         isPaused = false
-        rejectedFix = nil
+        resetSegment()
         isRecoveredSession = false
         activeSegmentStartedAt = Date()
 
@@ -163,9 +178,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     func currentPaceSecondsPerKilometer() -> Double? {
         let cutoff = Date().addingTimeInterval(-30)
-        guard isTracking, !isPaused else { return nil }
+        guard isTracking, !isPaused, !signalLost else { return nil }
         let recent = Array(points.reversed().prefix(while: { $0.timestamp >= cutoff && $0.timestamp >= (activeSegmentStartedAt ?? .distantFuture) }).reversed())
-        guard recent.count >= 2,
+        guard recent.count >= 2, recent.dropFirst().allSatisfy({ $0.source == nil }),
               let first = recent.first,
               let last = recent.last else { return nil }
 
@@ -174,6 +189,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             recentDistance += recent[index].distanceFromPreviousMeters ?? 0
         }
 
+        guard Date().timeIntervalSince(last.timestamp) <= 8 else { return nil }
         let seconds = last.timestamp.timeIntervalSince(first.timestamp)
         guard recentDistance >= 15, seconds > 0 else { return nil }
 
@@ -240,7 +256,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activePlan = IntervalPlan.load()
         lastStage = -1
         lastPacePrompt = -60
-        rejectedFix = nil
+        resetSegment()
         announcedKilometer = 0
         distanceMeters = 0
         elapsedSeconds = 0
@@ -349,65 +365,103 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         guard isTracking, !isPaused else { return }
         var didAddPoint = false
 
+        guard let start = activeSegmentStartedAt else { return }
+        let now = Date()
         for point in newPoints.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard point.horizontalAccuracy >= 0,
-                  point.horizontalAccuracy <= 25,
-                  point.timestamp <= Date().addingTimeInterval(2),
-                  point.timestamp >= (activeSegmentStartedAt ?? .distantPast) else { continue }
-
-            let elapsedAtFix: TimeInterval
-            if let segmentStart = activeSegmentStartedAt {
-                elapsedAtFix = accumulatedSeconds + max(0, point.timestamp.timeIntervalSince(segmentStart))
-            } else {
-                elapsedAtFix = elapsedSeconds
+            if point.timestamp >= start, point.timestamp <= now.addingTimeInterval(2),
+               point.timestamp > (lastFix?.timestamp ?? .distantPast),
+               point.horizontalAccuracy >= 0 {
+                lastFix = point
             }
-
-            var segmentDistance = 0.0
-            if let previous = points.last {
-                guard point.timestamp > previous.timestamp else { continue }
-                let previousLocation = CLLocation(latitude: previous.latitude,
-                                                   longitude: previous.longitude)
-                let currentLocation = CLLocation(latitude: point.latitude,
-                                                  longitude: point.longitude)
-                let measuredDistance = currentLocation.distance(from: previousLocation)
-
-                let dt = point.timestamp.timeIntervalSince(previous.timestamp)
-                if previous.timestamp >= (activeSegmentStartedAt ?? .distantPast) {
-                    if measuredDistance / dt > 9 || dt > 30 {
-                        if let candidate = rejectedFix {
-                            let candidateLocation = CLLocation(latitude: candidate.latitude, longitude: candidate.longitude)
-                            let gap = point.timestamp.timeIntervalSince(candidate.timestamp)
-                            if gap > 0 && gap <= 15 && currentLocation.distance(from: candidateLocation) / gap <= 9 {
-                                rejectedFix = nil
-                            } else { rejectedFix = point; continue }
-                        } else { rejectedFix = point; continue }
-                    } else {
-                        rejectedFix = nil
-                        guard measuredDistance > max(2, min(5, point.horizontalAccuracy * 0.25)) else { continue }
-                        segmentDistance = measuredDistance
-                        distanceMeters += measuredDistance
-                    }
-                }
-            }
-
+            guard let accepted = filter.accept(point, since: start, elapsed: accumulatedSeconds,
+                                               now: now, resuming: !points.isEmpty) else { continue }
+            let previous = points.last
+            let segmentDistance = accepted.distanceFromPreviousMeters ?? 0
+            let elapsedAtFix = accepted.elapsedSeconds ?? elapsedSeconds
+            distanceMeters += segmentDistance
             let reached = Int(distanceMeters / 1000)
             if reached > announcedKilometer {
                 announcedKilometer = reached
                 let beforeDistance = distanceMeters - segmentDistance
                 let fraction = segmentDistance > 0 ? min(1, max(0, (Double(reached) * 1000 - beforeDistance) / segmentDistance)) : 1
-                let beforeTime = points.last?.elapsedSeconds ?? elapsedAtFix
+                let beforeTime = previous?.elapsedSeconds ?? elapsedAtFix
                 voice.announce(kilometer: reached, elapsed: beforeTime + (elapsedAtFix - beforeTime) * fraction)
             }
-
-            points.append(point.withTrackingMetrics(
-                elapsedSeconds: elapsedAtFix,
-                distanceFromPreviousMeters: segmentDistance
-            ))
+            points.append(accepted)
+            if accepted.source != nil {
+                calibrationStart = points.count - 1
+                if accepted.source != .resume, let previous {
+                    recoverGap(from: previous, to: accepted, index: points.count - 1)
+                }
+            } else if useMotion && !calibrationPending && points.count - calibrationStart >= 30 {
+                calibrateStride()
+            }
             didAddPoint = true
         }
+        if didAddPoint { refreshElapsed() }
+    }
 
-        if didAddPoint {
-            refreshElapsed()
+    private func resetSegment() {
+        segmentID = UUID()
+        filter = DistanceFilter()
+        lastFix = nil
+        stride = nil
+        calibrationStart = points.count
+        calibrationPending = false
+        motionUnavailable = false
+        useMotion = UserDefaults.standard.bool(forKey: "stepRecovery") && CMPedometer.isStepCountingAvailable()
+    }
+
+    private func calibrateStride() {
+        guard let last = points.last else { return }
+        let first = points[calibrationStart]
+        guard last.timestamp.timeIntervalSince(first.timestamp) >= 60 else { return }
+        let meters = points[(calibrationStart + 1)...].reduce(0.0) { $0 + ($1.distanceFromPreviousMeters ?? 0) }
+        calibrationStart = points.count - 1
+        guard meters >= 100 else { return }
+        let id = segmentID
+        calibrationPending = true
+        pedometer.queryPedometerData(from: first.timestamp, to: last.timestamp) { [weak self] data, error in
+            let steps = data?.numberOfSteps.doubleValue ?? 0
+            let failed = error != nil
+            Task { @MainActor in
+                guard let self, self.segmentID == id else { return }
+                self.calibrationPending = false
+                self.motionUnavailable = failed
+                guard steps >= 50, (0.4...2.0).contains(meters / steps) else { return }
+                self.stride = meters / steps
+            }
+        }
+    }
+
+    private func recoverGap(from: RoutePoint, to: RoutePoint, index: Int) {
+        let duration = to.timestamp.timeIntervalSince(from.timestamp)
+        guard useMotion, duration > DistanceFilter.gapSeconds else { return }
+        let id = workoutID
+        let calibrated = stride
+        pedometer.queryPedometerData(from: from.timestamp, to: to.timestamp) { [weak self] data, error in
+            let steps = data?.numberOfSteps.intValue
+            let meters = data?.distance?.doubleValue
+            Task { @MainActor in
+                guard let self, self.isTracking, self.workoutID == id,
+                      self.points.indices.contains(index), self.points[index].id == to.id,
+                      self.points[index].source == .straight || self.points[index].source == .missing else { return }
+                guard let steps else { self.motionUnavailable = true; return }
+                self.motionUnavailable = false
+                guard let estimate = DistanceFilter.stepEstimate(steps: steps, sensorMeters: meters,
+                                                                 stride: calibrated, seconds: duration) else { return }
+                // Replace a provisional estimate exactly once, never add both.
+                self.distanceMeters = max(0, self.distanceMeters + estimate - (self.points[index].distanceFromPreviousMeters ?? 0))
+                self.points[index].distanceFromPreviousMeters = estimate
+                self.points[index].source = .steps
+                let reached = Int(self.distanceMeters / 1000)
+                if reached > self.announcedKilometer && !self.isPaused {
+                    self.voice.announce(kilometer: reached, elapsed: self.elapsedSeconds)
+                }
+                self.announcedKilometer = max(self.announcedKilometer, reached)
+                self.saveCheckpoint()
+                self.updateLiveActivity(force: true)
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import Combine
 final class SharedLocationService: NSObject, ObservableObject {
     @Published private(set) var coordinate: CLLocationCoordinate2D?
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
+    @Published private(set) var lastFix: RoutePoint?
     @Published private(set) var lastUpdatedAt: Date?
     @Published var errorMessage: String?
 
@@ -19,7 +20,7 @@ final class SharedLocationService: NSObject, ObservableObject {
         manager.delegate = self
         manager.activityType = .fitness
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 5
+        manager.distanceFilter = kCLDistanceFilterNone
         manager.pausesLocationUpdatesAutomatically = true
     }
 
@@ -78,12 +79,16 @@ extension SharedLocationService: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last,
               location.horizontalAccuracy >= 0,
-              location.horizontalAccuracy <= 100 else { return }
+              CLLocationCoordinate2DIsValid(location.coordinate) else { return }
 
+        let fix = RoutePoint(location: location)
         let latitude = location.coordinate.latitude
         let longitude = location.coordinate.longitude
         let timestamp = location.timestamp
         Task { @MainActor [weak self] in
+            guard timestamp > (self?.lastFix?.timestamp ?? .distantPast) else { return }
+            self?.lastFix = fix
+            guard fix.horizontalAccuracy <= 100 else { return }
             self?.updateCoordinate(
                 latitude: latitude,
                 longitude: longitude,

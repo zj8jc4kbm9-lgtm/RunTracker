@@ -29,10 +29,14 @@ enum RouteGeometry {
             guard segmentDistance > 0 else { continue }
 
             while nextMarkerDistance <= cumulativeDistance + segmentDistance {
+                if points[index].source != nil {
+                    nextMarkerDistance += 1_000
+                    continue
+                }
                 let fraction = (nextMarkerDistance - cumulativeDistance) / segmentDistance
                 markers.append(
                     KilometerMarker(
-                        kilometer: markers.count + 1,
+                        kilometer: Int(nextMarkerDistance / 1_000),
                         coordinate: interpolate(
                             points[index - 1].coordinate,
                             points[index].coordinate,

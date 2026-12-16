@@ -1,7 +1,7 @@
 workflows:
   runtracker-ios:
     name: RunTracker unsigned IPA
-    instance_type: mac_mini_m4
+    instance_type: mac_mini_m2
     max_build_duration: 20
     environment:
       xcode: latest
@@ -13,8 +13,8 @@ workflows:
           cmp "$ICON" Sources/Assets.xcassets/RunTrackerMark.imageset/RunTrackerMark.png
           sips -g pixelWidth -g pixelHeight -g hasAlpha "$ICON"
           xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" \
-            Sources/Models/{WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord}.swift \
-            Sources/Services/{RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
+            Sources/Models/{DistanceFilter,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord}.swift \
+            Sources/Services/{GPXExporter,RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
             Tests/main.swift -o "$CM_BUILD_DIR/plan-tests"
           "$CM_BUILD_DIR/plan-tests"
       - name: Generate Xcode project

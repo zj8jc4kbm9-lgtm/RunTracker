@@ -29,6 +29,7 @@ with zipfile.ZipFile(path) as z:
         assert len(binary) > 16384
         if directory == app:
             assert info["NSSupportsLiveActivities"]
+            assert info["NSMotionUsageDescription"] and "location" in info["UIBackgroundModes"]
             primary = info["CFBundleIcons"]["CFBundlePrimaryIcon"]
             assert primary["CFBundleIconName"] == "AppIcon"
             assert any(n.startswith(app + "AppIcon") and n.endswith(".png") for n in z.namelist())

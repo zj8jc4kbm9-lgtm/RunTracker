@@ -9,15 +9,10 @@ struct ContentView: View {
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
     @StateObject private var networkMonitor = NetworkMonitor()
-    @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @AppStorage("offlineRunMap") private var legacyOfflineRunMap = false
     @AppStorage("runMapMode") private var runMapMode = "automatic"
     @State private var showOfflineMaps = false
     @State private var showLaunchSplash = true
-    @State private var runMapPosition = MapCameraPosition.userLocation(
-        followsHeading: false,
-        fallback: .automatic
-    )
     @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
     @AppStorage("waterReminderEnabled") private var waterReminderEnabled = false
     @AppStorage("waterReminderMinutes") private var waterReminderMinutes = 20
@@ -168,29 +163,6 @@ struct ContentView: View {
         routeStore.routes.first { $0.id == selectedRouteID }
     }
 
-    private var isOfflineMapActive: Bool {
-        switch runMapMode {
-        case "offline": return true
-        case "online": return false
-        default: return !networkMonitor.isConnected
-        }
-    }
-
-    private var mapModeTitle: String {
-        switch runMapMode {
-        case "offline": return "Офлайн"
-        case "online": return "Онлайн"
-        default: return "Авто"
-        }
-    }
-
-    private var mapModeIcon: String {
-        switch runMapMode {
-        case "offline": return "map.fill"
-        case "online": return "globe"
-        default: return "arrow.triangle.2.circlepath"
-        }
-    }
 
     private var runScreen: some View {
         NavigationStack {
@@ -212,6 +184,7 @@ struct ContentView: View {
                     DisclosureGroup(isExpanded: $showTrainingTools) {
                         VStack(alignment: .leading, spacing: 14) {
                             paceCoach
+                            StepRecoverySetting().disabled(tracker.isTracking)
                             IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
                             HStack(spacing: 12) {
                                 Image(systemName: "speaker.wave.2.fill")
@@ -290,92 +263,10 @@ struct ContentView: View {
                             }
                         }.pickerStyle(.menu)
                     }
-                    HStack {
-                        Button { showOfflineMaps = true } label: {
-                            Label("Офлайн-карты", systemImage: "square.and.arrow.down")
-                        }
-                        Spacer()
-                        Menu {
-                            Button {
-                                runMapMode = "automatic"
-                            } label: {
-                                Label("Автоматически", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            Button {
-                                runMapMode = "online"
-                            } label: {
-                                Label("Всегда онлайн", systemImage: "globe")
-                            }
-                            Button {
-                                runMapMode = "offline"
-                            } label: {
-                                Label("Всегда офлайн", systemImage: "map.fill")
-                            }
-                        } label: {
-                            Label(mapModeTitle, systemImage: mapModeIcon)
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .accessibilityLabel("Режим карты")
-                    }
-                    .font(.subheadline)
-
-                    if runMapMode == "automatic" && !networkMonitor.isConnected {
-                        Label("Интернет недоступен — используется офлайн-карта", systemImage: "wifi.slash")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    if isOfflineMapActive {
-                        OfflineRunMap(coordinates: tracker.routeCoordinates, planned: selectedRoute?.coordinates.map(\.coordinate) ?? [], location: locationService.coordinate)
-                            .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 18))
-                    } else {
-                    Map(position: $runMapPosition) {
-                        if let route = selectedRoute {
-                            MapPolyline(coordinates: route.coordinates.map(\.coordinate))
-                                .stroke(.gray, style: StrokeStyle(lineWidth: 4, dash: [7, 5]))
-                        }
-                        if let userCoordinate = locationService.coordinate {
-                            Annotation("", coordinate: userCoordinate, anchor: .center) {
-                                UserLocationMapDot()
-                            }
-                        }
-
-                        if tracker.routeCoordinates.count > 1 {
-                            MapPolyline(coordinates: tracker.routeCoordinates)
-                                .stroke(.black.opacity(0.55), lineWidth: 10)
-                            MapPolyline(coordinates: tracker.routeCoordinates)
-                                .stroke(Color.runAccent, lineWidth: 4)
-                        }
-
-                        ForEach(RouteGeometry.kilometerMarkers(for: tracker.points)) { marker in
-                            Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
-                                KilometerMapBadge(kilometer: marker.kilometer)
-                            }
-                        }
-                    }
-                    .mapStyle(satelliteMapEnabled ? .imagery : .standard)
-
-                    .frame(height: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .overlay(alignment: .topTrailing) {
-                        VStack(spacing: 8) {
-                            MapLayerPicker(isSatellite: $satelliteMapEnabled)
-                            Button {
-                                if let point = locationService.coordinate {
-                                    runMapPosition = .region(MKCoordinateRegion(center: point, latitudinalMeters: 1200, longitudinalMeters: 1200))
-                                }
-                            } label: {
-                                Image(systemName: "location.fill")
-                                    .frame(width: 44, height: 44)
-                                    .runGlassCircle()
-                            }
-                            .accessibilityLabel("Моё местоположение")
-                        }.padding(12)
-                    }
-
-
-                    }
+                    RunMapPanel(tracker: tracker, locationService: locationService,
+                                networkMonitor: networkMonitor, selectedRoute: selectedRoute,
+                                showOfflineMaps: $showOfflineMaps)
+                    GPSStatus(tracker: tracker, preview: locationService)
                     if tracker.isRecoveredSession {
                         Label(
                             "Найдена незавершённая тренировка. Запись восстановлена и поставлена на паузу.",
@@ -707,10 +598,11 @@ private struct RunDetailView: View {
                         }
                     }
 
-                    if coordinates.count > 1 {
-                        MapPolyline(coordinates: coordinates)
+                    let lines = run.points.recordedLines
+                    ForEach(lines.indices, id: \.self) { index in
+                        MapPolyline(coordinates: lines[index])
                             .stroke(.black.opacity(0.55), lineWidth: 10)
-                        MapPolyline(coordinates: coordinates)
+                        MapPolyline(coordinates: lines[index])
                             .stroke(Color.runAccent, lineWidth: 4)
                     }
 
@@ -744,6 +636,11 @@ private struct RunDetailView: View {
                         .padding(10)
                 }
 
+                if let note = run.recoveryNote {
+                    Label(note, systemImage: "location.slash")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 HStack {
                     detailMetric("Расстояние", String(format: "%.2f км", run.distanceKilometers))
                     detailMetric("Время", ContentView.timeString(run.duration))

@@ -27,13 +27,14 @@ enum GPXExporter {
         let runName = "Пробежка — \(dateName)"
         let safeName = xmlEscaped(runName)
 
-        let trackPoints = run.points.map { point in
+        let trackPoints = run.points.enumerated().map { index, point in
             let latitude = decimal(point.latitude)
             let longitude = decimal(point.longitude)
             let elevation = decimal(point.altitude)
             let timestamp = formatter.string(from: point.timestamp)
 
-            return """
+            let boundary = index > 0 && point.source != nil ? "    </trkseg>\n    <trkseg>\n" : ""
+            return boundary + """
                     <trkpt lat="\(latitude)" lon="\(longitude)">
                         <ele>\(elevation)</ele>
                         <time>\(timestamp)</time>

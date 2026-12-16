@@ -239,20 +239,50 @@ struct OfflineMapsView: View {
     }
 }
 
+final class RunViewport {
+    var region: MKCoordinateRegion?
+
+    @MainActor static func downloadedAreas() -> [DownloadedArea] {
+        (MLNOfflineStorage.shared.packs ?? []).compactMap { pack -> DownloadedArea? in
+            if pack.state == .unknown { pack.requestProgress() }
+            guard pack.state == .complete,
+                  let region = pack.region as? MLNTilePyramidOfflineRegion else { return nil }
+            let bounds = region.bounds
+            return DownloadedArea(south: bounds.sw.latitude, west: bounds.sw.longitude,
+                                  north: bounds.ne.latitude, east: bounds.ne.longitude)
+        }
+    }
+}
+
 struct OfflineRunMap: UIViewRepresentable {
-    var coordinates: [CLLocationCoordinate2D]
+    let viewport: RunViewport
+    let width: Double
+    let centerRequest: Int
+    var lines: [[CLLocationCoordinate2D]]
     var planned: [CLLocationCoordinate2D]
     var location: CLLocationCoordinate2D?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(viewport) }
     func makeUIView(context: Context) -> MLNMapView {
         let map = MLNMapView(frame: .zero, styleURL: OfflineMapStyle.url)
+        context.coordinator.centerRequest = centerRequest
         map.delegate = context.coordinator
-        if let location { map.setCenter(location, zoomLevel: 14, animated: false) }
+        if let region = viewport.region {
+            let span = max(0.001, region.span.longitudeDelta)
+            let zoom = min(15, max(10, log2(360 * max(1, width) / (512 * span))))
+            map.setCenter(region.center, zoomLevel: zoom, animated: false)
+            context.coordinator.centered = true
+        } else if let location {
+            map.setCenter(location, zoomLevel: 14, animated: false)
+        }
         return map
     }
     func updateUIView(_ map: MLNMapView, context: Context) {
         let c = context.coordinator
+        if c.centerRequest != centerRequest {
+            c.centerRequest = centerRequest
+            c.centered = false
+        }
         if !c.centered, let location { map.setCenter(location, zoomLevel: 14, animated: false); c.centered = true }
         if let annotations = map.annotations { map.removeAnnotations(annotations) }
         if planned.count > 1 {
@@ -260,7 +290,7 @@ struct OfflineRunMap: UIViewRepresentable {
             line.title = "planned"
             map.addAnnotation(line)
         }
-        if coordinates.count > 1 {
+        for coordinates in lines where coordinates.count > 1 {
             let line = MLNPolyline(coordinates: coordinates, count: UInt(coordinates.count))
             map.addAnnotation(line)
         }
@@ -271,7 +301,19 @@ struct OfflineRunMap: UIViewRepresentable {
         }
     }
     final class Coordinator: NSObject, MLNMapViewDelegate {
+        let viewport: RunViewport
+        init(_ viewport: RunViewport) { self.viewport = viewport; super.init() }
+        var centerRequest = 0
         var centered = false
+        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            guard centered, mapView.bounds.width > 0 else { return }
+            let bounds = mapView.visibleCoordinateBounds
+            let lat = bounds.ne.latitude - bounds.sw.latitude
+            let lon = bounds.ne.longitude - bounds.sw.longitude
+            guard lat > 0, lat < 170, lon > 0, lon < 360 else { return }
+            viewport.region = MKCoordinateRegion(center: mapView.centerCoordinate,
+                                                 span: MKCoordinateSpan(latitudeDelta: lat, longitudeDelta: lon))
+        }
         func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
             annotation.title == "planned" ? .gray : UIColor(red: 0.55, green: 0.78, blue: 0.1, alpha: 1)
         }

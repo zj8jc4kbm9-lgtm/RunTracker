@@ -1,6 +1,10 @@
 import Foundation
 import CoreLocation
 
+enum SegmentSource: String, Codable, Sendable {
+    case steps, straight, missing, resume
+}
+
 struct RoutePoint: Codable, Identifiable, Sendable {
     var id: UUID
     let latitude: Double
@@ -8,8 +12,11 @@ struct RoutePoint: Codable, Identifiable, Sendable {
     let timestamp: Date
     let altitude: Double
     let horizontalAccuracy: Double
-    let elapsedSeconds: TimeInterval?
-    let distanceFromPreviousMeters: Double?
+    var elapsedSeconds: TimeInterval?
+    var distanceFromPreviousMeters: Double?
+    var source: SegmentSource?
+    var speed: Double?
+    var speedAccuracy: Double?
 
     init(
         location: CLLocation,
@@ -20,43 +27,21 @@ struct RoutePoint: Codable, Identifiable, Sendable {
         latitude = location.coordinate.latitude
         longitude = location.coordinate.longitude
         timestamp = location.timestamp
-        altitude = location.altitude
+        altitude = location.altitude.isFinite ? location.altitude : 0
+        if location.speed.isFinite && location.speed >= 0 { speed = location.speed }
+        if location.speedAccuracy.isFinite && location.speedAccuracy >= 0 { speedAccuracy = location.speedAccuracy }
         horizontalAccuracy = location.horizontalAccuracy
         self.elapsedSeconds = elapsedSeconds
         self.distanceFromPreviousMeters = distanceFromPreviousMeters
     }
 
-    func withTrackingMetrics(elapsedSeconds: TimeInterval, distanceFromPreviousMeters: Double) -> RoutePoint {
-        RoutePoint(
-            id: id,
-            latitude: latitude,
-            longitude: longitude,
-            timestamp: timestamp,
-            altitude: altitude,
-            horizontalAccuracy: horizontalAccuracy,
-            elapsedSeconds: elapsedSeconds,
-            distanceFromPreviousMeters: distanceFromPreviousMeters
-        )
-    }
-
-    private init(
-        id: UUID,
-        latitude: Double,
-        longitude: Double,
-        timestamp: Date,
-        altitude: Double,
-        horizontalAccuracy: Double,
-        elapsedSeconds: TimeInterval?,
-        distanceFromPreviousMeters: Double?
-    ) {
-        self.id = id
-        self.latitude = latitude
-        self.longitude = longitude
-        self.timestamp = timestamp
-        self.altitude = altitude
-        self.horizontalAccuracy = horizontalAccuracy
-        self.elapsedSeconds = elapsedSeconds
-        self.distanceFromPreviousMeters = distanceFromPreviousMeters
+    func withTrackingMetrics(elapsedSeconds: TimeInterval, distanceFromPreviousMeters: Double,
+                             source: SegmentSource? = nil) -> RoutePoint {
+        var copy = self
+        copy.elapsedSeconds = elapsedSeconds
+        copy.distanceFromPreviousMeters = distanceFromPreviousMeters
+        copy.source = source
+        return copy
     }
 
     var coordinate: CLLocationCoordinate2D {
@@ -87,6 +72,8 @@ struct RunRecord: Codable, Identifiable {
     let distanceMeters: Double
     let points: [RoutePoint]
 
+    var recoveryNote: String? { points.recoveryNote }
+
     var averagePaceSecondsPerKilometer: Double? {
         guard distanceMeters >= 10 else { return nil }
         return duration / (distanceMeters / 1_000)
@@ -102,32 +89,7 @@ struct RunRecord: Codable, Identifiable {
 
     /// Kilometer markers use the accepted GPS segment distances, not raw coordinate jumps.
     var kilometerMarkers: [KilometerMarker] {
-        guard points.count > 1 else { return [] }
-        var markers: [KilometerMarker] = []
-        var cumulativeDistance = 0.0
-        var nextMarkerDistance = 1_000.0
-
-        for index in 1..<points.count {
-            let segmentDistance = max(0, points[index].distanceFromPreviousMeters ?? 0)
-            guard segmentDistance > 0 else { continue }
-
-            while nextMarkerDistance <= cumulativeDistance + segmentDistance {
-                let fraction = (nextMarkerDistance - cumulativeDistance) / segmentDistance
-                markers.append(
-                    KilometerMarker(
-                        kilometer: markers.count + 1,
-                        coordinate: RouteGeometry.interpolate(
-                            points[index - 1].coordinate,
-                            points[index].coordinate,
-                            fraction: fraction
-                        )
-                    )
-                )
-                nextMarkerDistance += 1_000
-            }
-            cumulativeDistance += segmentDistance
-        }
-        return markers
+        RouteGeometry.kilometerMarkers(for: points)
     }
 
     /// Full kilometre splits, calculated from elapsed workout time so pauses aren't counted.
@@ -265,7 +227,9 @@ struct RunRecord: Codable, Identifiable {
               points.allSatisfy({ $0.elapsedSeconds != nil }) else { return nil }
 
         var cumulativeDistances = Array(repeating: 0.0, count: points.count)
+        var discontinuities = Array(repeating: 0, count: points.count)
         for index in 1..<points.count {
+            discontinuities[index] = discontinuities[index - 1] + (points[index].source == nil ? 0 : 1)
             cumulativeDistances[index] = cumulativeDistances[index - 1]
                 + (points[index].distanceFromPreviousMeters ?? 0)
         }
@@ -283,6 +247,7 @@ struct RunRecord: Codable, Identifiable {
                 endIndex += 1
             }
             guard endIndex < points.count,
+                  discontinuities[startIndex] == discontinuities[endIndex],
                   let beforeTime = points[endIndex - 1].elapsedSeconds,
                   let afterTime = points[endIndex].elapsedSeconds else { continue }
 
