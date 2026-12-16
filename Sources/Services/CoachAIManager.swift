@@ -103,10 +103,45 @@ final class CoachAIManager: ObservableObject {
 
     func resetConversation() {}
 
-    private func planRequest(_ prompt: String, key: String, model: String) async throws -> String {
-        try await OpenRouterClient.complete(key: key, model: model,
-            messages: [.init(role: "system", content: Self.planSystemPrompt),
-                       .init(role: "user", content: prompt)], stream: false, maxTokens: 6000)
+    private func planModelCandidates(preferred: String) -> [String] {
+        var candidates = [preferred]
+        if preferred != CoachOnlineModel.automatic.id {
+            candidates.append(CoachOnlineModel.automatic.id)
+        } else if let fallback = models.first(where: { $0.id.hasSuffix(":free") && $0.id != preferred }) {
+            candidates.append(fallback.id)
+        }
+        return Array(candidates.prefix(2))
+    }
+
+    private func planRequest<Value>(
+        _ prompt: String,
+        key: String,
+        candidates: [String],
+        deadline: Date,
+        validate: (String) throws -> Value
+    ) async throws -> (value: Value, model: String) {
+        var failures: [String] = []
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard Date() < deadline else { throw CoachAIError.planTimedOut }
+            do {
+                let raw = try await OpenRouterClient.complete(
+                    key: key,
+                    model: candidate,
+                    messages: [.init(role: "system", content: Self.planSystemPrompt),
+                               .init(role: "user", content: prompt)],
+                    stream: false,
+                    maxTokens: 6000,
+                    timeoutInterval: 45
+                )
+                let value = try validate(raw)
+                return (value, candidate)
+            } catch {
+                if error is CancellationError { throw error }
+                failures.append("\(candidate): \(error.localizedDescription)")
+            }
+        }
+        throw CoachOnlineError(message: "Не удалось получить корректный ответ от двух бесплатных моделей. Проверь подключение или выбери другую модель в настройках ИИ-тренера. Подробности: " + failures.joined(separator: " | "))
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], previousPlan: [CoachWorkout] = [], memoryNotes: String = "", from startDate: Date = Date()) async throws -> CoachPlanResult {
@@ -159,9 +194,17 @@ final class CoachAIManager: ObservableObject {
 
         do {
             guard Date() < deadline else { throw CoachAIError.planTimedOut }
-            let durationRaw = try await planRequest(durationPrompt, key: key, model: model)
+            var activeModel = model
+            let durationResponse = try await planRequest(
+                durationPrompt,
+                key: key,
+                candidates: planModelCandidates(preferred: activeModel),
+                deadline: deadline,
+                validate: { try Self.decodeDuration($0) }
+            )
+            let duration = durationResponse.value
+            activeModel = durationResponse.model
             guard Date() < deadline else { throw CoachAIError.planTimedOut }
-            let duration = try Self.decodeDuration(durationRaw)
             planProgress = 0.05
             let weeks = raceWeeks ?? duration.weeks
             guard (4...52).contains(weeks) else { throw CoachAIError.invalidDuration }
@@ -198,17 +241,26 @@ final class CoachAIManager: ObservableObject {
                 )
 
                 guard Date() < deadline else { throw CoachAIError.planTimedOut }
-                let raw = try await planRequest(prompt, key: key, model: model)
-                guard Date() < deadline else { throw CoachAIError.planTimedOut }
-                let block = try Self.decodeBlock(
-                    raw,
-                    startWeek: blockStart,
-                    endWeek: blockEnd,
-                    schedule: schedule,
-                    settings: settings,
-                    previousWeekVolume: previousWeekVolume,
-                    calendar: calendar
+                let blockResponse = try await planRequest(
+                    prompt,
+                    key: key,
+                    candidates: planModelCandidates(preferred: activeModel),
+                    deadline: deadline,
+                    validate: { raw in
+                        try Self.decodeBlock(
+                            raw,
+                            startWeek: blockStart,
+                            endWeek: blockEnd,
+                            schedule: schedule,
+                            settings: settings,
+                            previousWeekVolume: previousWeekVolume,
+                            calendar: calendar
+                        )
+                    }
                 )
+                let block = blockResponse.value
+                activeModel = blockResponse.model
+                guard Date() < deadline else { throw CoachAIError.planTimedOut }
                 workouts.append(contentsOf: block.workouts)
                 previousWeekVolume = block.lastWeekVolume
                 planProgress = 0.05 + 0.95 * Double(blockIndex + 1) / Double(max(1, blockStarts.count))
