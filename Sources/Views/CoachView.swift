@@ -27,19 +27,25 @@ struct CoachView: View {
     @State private var authorizationCode = ""
     @State private var showCoachOptions = false
     @AppStorage("coachMemoryNotes") private var memoryNotes = ""
+    @AppStorage("coachPlanNeedsReview") private var planNeedsReview = false
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var engine: CoachEngine { CoachEngine(settings: settings, runs: runs) }
 
-    private var weekPlan: [CoachWorkout] {
-        let start = week * settings.weekdays.count
-        return Array(plan.dropFirst(start).prefix(settings.weekdays.count))
+    private var groupedWeeks: [[CoachWorkout]] {
+        let calendar = Calendar.current
+        let grouped = Dictionary(grouping: plan) { calendar.dateInterval(of: .weekOfYear, for: $0.day)?.start ?? $0.day }
+        return grouped.keys.sorted().map { key in (grouped[key] ?? []).sorted { $0.day < $1.day } }
     }
 
-    private var weekCount: Int {
-        max(1, Int(ceil(Double(plan.count) / Double(max(1, settings.weekdays.count)))))
+    private var weekPlan: [CoachWorkout] {
+        let groups = groupedWeeks
+        guard groups.indices.contains(week) else { return [] }
+        return groups[week]
     }
+
+    private var weekCount: Int { max(1, groupedWeeks.count) }
 
     var body: some View {
         NavigationStack {
@@ -83,6 +89,7 @@ struct CoachView: View {
         }
         .task { if ai.isReady { await ai.refreshModels() } }
         .sheet(isPresented: $showCoachOptions) { coachOptions }
+        .onChange(of: runs.count) { _, _ in if !plan.isEmpty { planNeedsReview = true } }
         .onChange(of: chatMessages) { _, value in CoachPersistence.saveChat(value) }
         .onChange(of: settings) { oldValue, value in
             value.save()
@@ -95,11 +102,8 @@ struct CoachView: View {
                 oldValue.pain != value.pain
 
             if preparationChanged {
-                plan = []
-                week = 0
                 generationError = nil
-                durationRationale = nil
-                CoachPersistence.clearPlan()
+                if !plan.isEmpty { planNeedsReview = true }
             }
         }
     }
@@ -162,6 +166,10 @@ struct CoachView: View {
             }
 
             if !plan.isEmpty {
+                if planNeedsReview {
+                    Label("Есть новые тренировки или изменились условия. При необходимости обнови план — текущий сохранится до успешной замены.", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 generatedPlan
             } else if !isGeneratingPlan {
                 VStack(alignment: .leading, spacing: 8) {
@@ -290,10 +298,11 @@ struct CoachView: View {
                 Task {
                     defer { isGeneratingPlan = false }
                     do {
-                        let generated = try await ai.generatePlan(settings: settings, runs: runs)
+                        let generated = try await ai.generatePlan(settings: settings, runs: runs, previousPlan: plan, memoryNotes: memoryNotes)
                         CoachPersistence.savePlan(generated)
                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8)) {
                             plan = generated.workouts
+                            planNeedsReview = false
                             settings.weeks = generated.weeks
                             settings.save()
                             durationRationale = generated.durationRationale
@@ -310,7 +319,7 @@ struct CoachView: View {
                         ProgressView().tint(.black)
                     }
                     Label(
-                        isGeneratingPlan ? "ИИ составляет план…" : (plan.isEmpty ? "Составить мой план" : "Пересоставить план"),
+                        isGeneratingPlan ? "ИИ составляет план…" : (plan.isEmpty ? "Составить мой план" : "Обновить план по текущей форме"),
                         systemImage: "sparkles"
                     )
                 }
@@ -400,7 +409,7 @@ struct CoachView: View {
                         apply(workout)
                     }
                     .modifier(RunGlassButton())
-                    .disabled(tracking)
+                    .disabled(tracking || settings.pain || planNeedsReview || workout.day < Calendar.current.startOfDay(for: Date()))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
