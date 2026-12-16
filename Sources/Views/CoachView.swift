@@ -409,7 +409,7 @@ struct CoachView: View {
                         apply(workout)
                     }
                     .modifier(RunGlassButton())
-                    .disabled(tracking || settings.pain || planNeedsReview || workout.day < Calendar.current.startOfDay(for: Date()))
+                    .disabled(tracking || settings.pain || workout.day < Calendar.current.startOfDay(for: Date()))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
