@@ -76,6 +76,34 @@ struct RunRecord: Codable, Identifiable {
     var refinementMeters: Double? = nil
     var estimatedPaths: [EstimatedPath]? = nil
 
+    // Check bounds before storing external JSON: even finite values can overflow
+    // Int conversions or create an unbounded loop generating kilometre markers.
+    var isValidForImport: Bool {
+        let maximumDistance = 10_000_000.0
+        let dateRange = Date.distantPast...Date.distantFuture
+        guard dateRange.contains(startedAt), (0...31_622_400).contains(duration),
+              (0...maximumDistance).contains(distanceMeters),
+              (0...maximumDistance).contains(trailingGapMeters ?? 0),
+              abs(refinementMeters ?? 0) <= maximumDistance else { return false }
+        var measured = trailingGapMeters ?? 0
+        var previousElapsed = 0.0
+        for point in points {
+            let segment = point.distanceFromPreviousMeters ?? 0
+            guard CLLocationCoordinate2DIsValid(point.coordinate), dateRange.contains(point.timestamp),
+                  segment >= 0, point.altitude.isFinite, point.horizontalAccuracy.isFinite else { return false }
+            measured += segment
+            guard measured <= maximumDistance else { return false }
+            if let time = point.elapsedSeconds {
+                // Location fixes can lead the timer by up to two seconds.
+                guard time >= previousElapsed, time <= duration + 2.1 else { return false }
+                previousElapsed = time
+            }
+        }
+        return (estimatedPaths ?? []).allSatisfy { estimate in
+            estimate.path.count >= 2 && estimate.path.allSatisfy { CLLocationCoordinate2DIsValid($0.coordinate) }
+        }
+    }
+
     var recoveryNote: String? {
         var notes = [String]()
         if let message = points.recoveryNote(trailing: trailingGapMeters) { notes.append(message) }
@@ -287,4 +315,6 @@ struct ActiveRunSnapshot: Codable {
     let points: [RoutePoint]
     var trailingGapMeters: Double? = nil
     var plannedPath: [PlannedRouteCoordinate]? = nil
+    var targetDistance: Double? = nil
+    var intervalPlan: IntervalPlan? = nil
 }

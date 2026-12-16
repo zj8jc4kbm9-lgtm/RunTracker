@@ -32,14 +32,16 @@ struct CoachEngine {
     let settings: CoachSettings
     let runs: [RunRecord]
     var calendar = Calendar.current
-    var recentWeekly: Double {
-        let start = calendar.date(byAdding: .day, value: -28, to: calendar.startOfDay(for: Date())) ?? Date()
-        return runs.filter { $0.startedAt >= start }.reduce(0) { $0 + $1.distanceKilometers } / 4
+    var referenceDate = Date()
+    private var recentRuns: [RunRecord] {
+        let start = calendar.date(byAdding: .day, value: -28, to: referenceDate) ?? referenceDate
+        return runs.filter {
+            $0.startedAt >= start && $0.startedAt <= referenceDate &&
+            $0.distanceKilometers.isFinite && $0.distanceKilometers > 0
+        }
     }
-    var longest: Double {
-        let start = calendar.date(byAdding: .day, value: -28, to: Date()) ?? Date()
-        return runs.filter { $0.startedAt >= start }.map(\.distanceKilometers).max() ?? 0
-    }
+    var recentWeekly: Double { recentRuns.reduce(0) { $0 + $1.distanceKilometers } / 4 }
+    var longest: Double { recentRuns.map(\.distanceKilometers).max() ?? 0 }
     var baseline: Double { recentWeekly > 0 ? recentWeekly : settings.baseline }
     var warning: String? {
         if settings.pain { return "При новой или усиливающейся боли тренировки не назначаются. Оцени состояние и при необходимости обратись к врачу." }

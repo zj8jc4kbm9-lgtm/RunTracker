@@ -54,6 +54,9 @@ struct TrainingPlanner {
 
     func makePlan(strategy: TrainingStrategy?, fallbackReason: String = "") throws -> CoachPlanResult {
         let weeks = raceWeeks ?? strategy?.weeks ?? defaultWeeks
+        guard (4...52).contains(weeks), settings.distance.isFinite, settings.distance > 0 else {
+            throw CoachAIError.invalidDuration
+        }
         let frequency = Double(settings.weekdays.count)
         let growth = settings.tired ? 0 : min(5, max(0, strategy?.growthPercent ?? 3)) / 100
         let cycle = strategy?.recoveryEvery == 3 ? 3 : 4
@@ -63,24 +66,22 @@ struct TrainingPlanner {
         var previous = baseline
         var buildVolume = base
         var workouts: [CoachWorkout] = []
-        var usedWeeks = 0
-
-        for week in 0..<weeks {
-            let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: week * 7 + $0, to: start) }
+        let scheduledWeeks = (0..<weeks).map { week in
+            (0..<7).compactMap { calendar.date(byAdding: .day, value: week * 7 + $0, to: start) }
                 .filter { date in
                     settings.weekdays.contains(calendar.component(.weekday, from: date)) &&
                         (raceDay.map { date < $0 } ?? true)
                 }
-            // The final partial week can end before the first selected weekday.
-            guard !dates.isEmpty else { continue }
-            usedWeeks += 1
+        }.filter { !$0.isEmpty }
+        let usedWeeks = scheduledWeeks.count
+        for (week, dates) in scheduledWeeks.enumerated() {
             let count = Double(dates.count)
-            let taper = week >= weeks - (weeks >= 12 ? 2 : 1)
+            let taper = week >= usedWeeks - (usedWeeks >= 12 ? 2 : 1)
             let recovery = (week + 1).isMultiple(of: cycle)
             if week > 0 && !recovery && !taper {
                 buildVolume = min(ceiling, buildVolume * (1 + growth))
             }
-            let factor: Double = taper ? (week == weeks - 1 ? 0.65 : 0.82) : (recovery ? 0.85 : 1)
+            let factor: Double = taper ? (week == usedWeeks - 1 ? 0.65 : 0.82) : (recovery ? 0.85 : 1)
             let limit = max(previous * 1.15, previous + 2)
             let target = min(limit, max(0.5 * count, buildVolume * factor * count / frequency))
             guard target >= 0.5 * count else {

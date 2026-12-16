@@ -27,6 +27,11 @@ struct RunMapPanel: View {
         return locationService.coordinate
     }
 
+    private var plannedCoordinates: [CLLocationCoordinate2D] {
+        let path = tracker.isTracking ? tracker.plannedPath : (selectedRoute?.coordinates ?? [])
+        return path.map(\.coordinate)
+    }
+
     private var mapStatus: String {
         if isOfflineMapActive {
             if selection.covered { return "Скачанная карта" }
@@ -91,7 +96,7 @@ struct RunMapPanel: View {
                 GeometryReader { geometry in
                     OfflineRunMap(viewport: viewport, width: Double(geometry.size.width),
                                   centerRequest: centerRequest, lines: tracker.points.recordedLines,
-                                  planned: selectedRoute?.coordinates.map(\.coordinate) ?? [], location: position)
+                                  planned: plannedCoordinates, location: position)
                 }
                 .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay(alignment: .topTrailing) {
@@ -105,8 +110,9 @@ struct RunMapPanel: View {
                 }
             } else {
                 Map(position: $runMapPosition) {
-                    if let route = selectedRoute {
-                        MapPolyline(coordinates: route.coordinates.map(\.coordinate))
+                    let path = plannedCoordinates
+                    if path.count > 1 {
+                        MapPolyline(coordinates: path)
                             .stroke(.gray, style: StrokeStyle(lineWidth: 4, dash: [7, 5]))
                     }
                     if let userCoordinate = position {

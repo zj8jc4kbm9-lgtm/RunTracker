@@ -11,8 +11,9 @@ struct TrainingInsights: View {
     @State private var visible = false
     private var calendar: Calendar { .current }
     private var weekRuns: [RunRecord] {
-        guard let interval = calendar.dateInterval(of: .weekOfYear, for: Date()) else { return [] }
-        return runs.filter { interval.contains($0.startedAt) }
+        let now = Date()
+        guard let interval = calendar.dateInterval(of: .weekOfYear, for: now) else { return [] }
+        return runs.filter { $0.startedAt >= interval.start && $0.startedAt < interval.end && $0.startedAt <= now }
     }
     private var total: Double { weekRuns.reduce(0) { $0 + $1.distanceKilometers } }
     private var ratio: Double { max(0, total / max(0.1, goal)) }

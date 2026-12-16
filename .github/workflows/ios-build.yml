@@ -3,7 +3,7 @@ name: iOS build
 on:
   workflow_dispatch:
   push:
-    branches: [main, runtracker-pow, runtracker-glass, runtracker-pro, runtracker-elite, runtracker-coach, runtracker-ai, runtracker-0.11, runtracker-vento-0.12]
+    branches: [main, runtracker-pow, runtracker-glass, runtracker-pro, runtracker-elite, runtracker-coach, runtracker-ai, runtracker-0.11, runtracker-vento-0.12, runtracker-0.15.1]
 concurrency:
   group: ios-build-${{ github.ref }}
   cancel-in-progress: true
@@ -19,6 +19,13 @@ jobs:
           test -n "$XCODE"
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
+      - name: Run tracking and planner tests
+        run: |
+          xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" \
+            Sources/Models/{DistanceFilter,StrideProfile,RunRefinement,EstimatedPath,PlannedRoute,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord}.swift \
+            Sources/Services/{GPXExporter,RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
+            Tests/main.swift -o "$RUNNER_TEMP/plan-tests"
+          "$RUNNER_TEMP/plan-tests"
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build unsigned app
@@ -28,6 +35,7 @@ jobs:
           mkdir -p Payload
           cp -R "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/RunTracker.app" Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload RunTracker-unsigned.ipa
+          python3 Tests/verify_ipa.py RunTracker-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: RunTracker-unsigned-IPA

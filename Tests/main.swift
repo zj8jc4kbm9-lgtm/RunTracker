@@ -177,6 +177,19 @@ func testTracking() throws {
     precondition(restored.recoveryNote?.contains("750") == true && restored.points.count == baseline.count)
     precondition(restored.fastestTime(forDistanceMeters: 1000) == nil)
     print("PASS: missing GPS at pause and finish, saved estimate, no synthetic positions or records")
+    precondition(restored.isValidForImport)
+    var broken = baseline
+    broken[1].distanceFromPreviousMeters = 1e30
+    func validBackup(_ points: [RoutePoint], duration: Double = 110) -> Bool {
+        RunRecord(id: UUID(), startedAt: epoch, duration: duration, distanceMeters: 300, points: points).isValidForImport
+    }
+    precondition(!validBackup(broken))
+    precondition(!validBackup(baseline, duration: 1e25))
+    broken[1] = baseline[1]
+    broken[2].elapsedSeconds = 0
+    precondition(!validBackup(broken))
+    precondition(validBackup([legacy]))
+    print("PASS: backup import rejects oversized segments, duration and backwards time; legacy GPS accepted")
     let file = try GPXExporter.export(run)
     defer { try? FileManager.default.removeItem(at: file) }
     let xml = try String(contentsOf: file, encoding: .utf8)
@@ -309,3 +322,51 @@ func testTracking() throws {
 }
 
 try testTracking()
+
+func testCheckpointSettings() throws {
+    let epoch = Date(timeIntervalSinceReferenceDate: 700_000_000)
+    var intervals = IntervalPlan()
+    intervals.enabled = true
+    intervals.effort = 95
+    let snapshot = ActiveRunSnapshot(
+        workoutID: UUID(), startedAt: epoch, elapsedSeconds: 700, distanceMeters: 1_800,
+        points: [], targetDistance: 5000, intervalPlan: intervals
+    )
+    let snapshotData = try JSONEncoder().encode(snapshot)
+    let restored = try JSONDecoder().decode(ActiveRunSnapshot.self, from: snapshotData)
+    precondition(restored.targetDistance == 5000)
+    precondition(restored.intervalPlan?.stage(at: 700) == intervals.stage(at: 700))
+
+    var oldFields = try JSONSerialization.jsonObject(with: snapshotData) as! [String: Any]
+    oldFields.removeValue(forKey: "targetDistance")
+    oldFields.removeValue(forKey: "intervalPlan")
+    let oldData = try JSONSerialization.data(withJSONObject: oldFields)
+    let legacy = try JSONDecoder().decode(ActiveRunSnapshot.self, from: oldData)
+    precondition(legacy.targetDistance == nil && legacy.intervalPlan == nil)
+    precondition(legacy.elapsedSeconds == 700 && legacy.distanceMeters == 1800)
+    print("PASS: active checkpoint preserves target and intervals and reads legacy data")
+}
+
+try testCheckpointSettings()
+do {
+    let empty = [RoutePoint]()
+    let valid = RunRecord(id: UUID(), startedAt: today, duration: 3600, distanceMeters: 8000, points: empty)
+    let future = RunRecord(id: UUID(), startedAt: today.addingTimeInterval(60), duration: 3600, distanceMeters: 60000, points: empty)
+    let expired = RunRecord(id: UUID(), startedAt: calendar.date(byAdding: .day, value: -29, to: today)!, duration: 3600, distanceMeters: 50000, points: empty)
+    var input = CoachSettings()
+    input.baseline = 3
+    let history = CoachEngine(settings: input, runs: [future, valid, expired], calendar: calendar, referenceDate: today)
+    precondition(history.baseline == 2 && history.longest == 8)
+    let missing = CoachEngine(settings: input, runs: [future, expired], calendar: calendar, referenceDate: today)
+    precondition(missing.baseline == 3 && missing.longest == 0)
+    input.weekdays = [3, 5, 7]
+    // Race on Monday, and on Tuesday (no selected training dates before race day).
+    let weekStart = try TrainingPlanner(settings: input, baseline: 30, today: today, calendar: calendar).start
+    input.raceDate = calendar.date(byAdding: .day, value: 28, to: weekStart)
+    let monday = try TrainingPlanner(settings: input, baseline: 30, today: today, calendar: calendar).makePlan(strategy: nil)
+    input.raceDate = calendar.date(byAdding: .day, value: 29, to: weekStart)
+    let tuesday = try TrainingPlanner(settings: input, baseline: 30, today: today, calendar: calendar).makePlan(strategy: nil)
+    precondition(monday.weeks == 4 && tuesday.weeks == 4)
+    precondition(monday.workouts.map(\.kilometers) == tuesday.workouts.map(\.kilometers))
+    print("PASS: coach history date bounds and taper with an empty partial week")
+}

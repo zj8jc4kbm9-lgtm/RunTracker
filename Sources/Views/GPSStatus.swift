@@ -11,9 +11,11 @@ struct GPSStatus: View {
         if preview.authorizationStatus == .denied || preview.authorizationStatus == .restricted {
             return ("Геопозиция выключена", .red)
         }
+        if tracker.signalLost { return ("Нет надёжного сигнала GPS", .orange) }
         let fix = tracker.isTracking ? tracker.lastFix : preview.lastFix
-        guard let fix, Date().timeIntervalSince(fix.timestamp) <= DistanceFilter.gapSeconds else {
-            return (tracker.signalLost ? "Нет свежего сигнала GPS" : "Поиск GPS…", .orange)
+        guard let fix, fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0,
+              Date().timeIntervalSince(fix.timestamp) <= DistanceFilter.gapSeconds else {
+            return ("Поиск GPS…", .orange)
         }
         let meters = Int(ceil(min(9999, fix.horizontalAccuracy)))
         if meters > 25 { return ("GPS слабый · ±\(meters) м", .orange) }

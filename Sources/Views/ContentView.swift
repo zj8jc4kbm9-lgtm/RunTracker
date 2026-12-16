@@ -164,6 +164,14 @@ struct ContentView: View {
     }
 
 
+    private var selectedTarget: Double? {
+        selectedRoute?.distanceMeters ?? coachWorkout.map { $0.kilometers * 1000 }
+    }
+
+    private var displayedPlan: Binding<IntervalPlan> {
+        tracker.isTracking ? .constant(tracker.activePlan) : $intervalPlan
+    }
+
     private var runScreen: some View {
         NavigationStack {
             ScrollView {
@@ -185,7 +193,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             paceCoach
                             StepRecoverySetting(tracker: tracker).disabled(tracker.isTracking)
-                            IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
+                            IntervalCoach(plan: displayedPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
                             HStack(spacing: 12) {
                                 Image(systemName: "speaker.wave.2.fill")
                                     .font(.system(size: 16, weight: .semibold))
@@ -291,8 +299,8 @@ struct ContentView: View {
                         metric(title: "Текущий темп", value: Self.paceString(tracker.currentPaceSecondsPerKilometer()), unit: "мин/км")
                     }
 
-                    if let route = selectedRoute {
-                        let remaining = max(0, route.distanceMeters - tracker.distanceMeters)
+                    if let target = tracker.isTracking ? tracker.targetDistance : selectedTarget {
+                        let remaining = max(0, target - tracker.distanceMeters)
                         HStack(spacing: 10) {
                             metric(title: "Осталось", value: String(format: "%.2f", remaining / 1000), unit: "км")
                             metric(title: "Прогноз финиша", value: tracker.distanceMeters > 50 ? Self.timeString(tracker.elapsedSeconds + remaining * tracker.elapsedSeconds / tracker.distanceMeters) : "—", unit: "общее время")
@@ -334,7 +342,7 @@ struct ContentView: View {
                     } else {
                         Button {
                             withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                                tracker.start(targetDistance: selectedRoute?.distanceMeters, path: selectedRoute?.coordinates ?? [])
+                                tracker.start(targetDistance: selectedTarget, path: selectedRoute?.coordinates ?? [])
                             }
                         } label: {
                             Label("Начать тренировку", systemImage: "play.fill")
@@ -416,7 +424,7 @@ struct ContentView: View {
         let now = Date()
         let component: Calendar.Component = period == 0 ? .weekOfYear : period == 1 ? .month : .year
         guard period < 3, let interval = calendar.dateInterval(of: component, for: now) else { return store.runs }
-        return store.runs.filter { interval.contains($0.startedAt) }
+        return store.runs.filter { $0.startedAt >= interval.start && $0.startedAt < interval.end && $0.startedAt <= now }
     }
 
     private var statisticsScreen: some View {
@@ -568,7 +576,7 @@ struct ContentView: View {
     }
 
     static func timeString(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
+        guard let total = Int(exactly: seconds.rounded(.towardZero)), total >= 0 else { return "--:--" }
         let hours = total / 3_600
         let minutes = (total % 3_600) / 60
         let remainder = total % 60
@@ -579,7 +587,7 @@ struct ContentView: View {
 
     static func paceString(_ seconds: Double?) -> String {
         guard let seconds, seconds.isFinite, seconds > 0 else { return "--:--" }
-        let total = Int(seconds.rounded())
+        guard let total = Int(exactly: seconds.rounded()) else { return "--:--" }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

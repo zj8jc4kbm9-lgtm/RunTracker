@@ -13,11 +13,10 @@ struct RoutePlannerView: View {
     @State private var drawMode = false
     @State private var manualMode = false
     @State private var pendingManual: [CLLocationCoordinate2D] = []
-    @State private var detourWarning = false
+    @State private var manualFallbackReason: String?
     @State private var busy = false
     @State private var name = ""
     @State private var naming = false
-    @State private var message: String?
     @State private var centered = false
 
     private var coordinates: [CLLocationCoordinate2D] { sections.flatMap { $0 } }
@@ -33,13 +32,16 @@ struct RoutePlannerView: View {
             .navigationTitle("Маршруты")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .alert("Маршрут", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK") { message = nil }
-        } message: { Text(message ?? "") }
-        .confirmationDialog("Слишком длинный объезд", isPresented: $detourWarning, titleVisibility: .visible) {
+        .confirmationDialog(
+            "Привязка к пешеходным дорогам",
+            isPresented: Binding(get: { manualFallbackReason != nil }, set: {
+                if !$0 { manualFallbackReason = nil }
+            }),
+            titleVisibility: .visible
+        ) {
             Button("Добавить вручную") { sections.append(pendingManual); pendingManual = [] }
             Button("Отмена", role: .cancel) { pendingManual = [] }
-        } message: { Text("Автоматический путь сильно отклоняется от выбранных точек. Можно добавить прямой или нарисованный участок без привязки к дорогам.") }
+        } message: { Text(manualFallbackReason ?? "") }
         .alert("Название маршрута", isPresented: $naming) {
             TextField("Название", text: $name)
             Button("Сохранить") {
@@ -98,13 +100,14 @@ struct RoutePlannerView: View {
                                 if line.count < 2 { drawing = []; if let point = line.first { appendPoint(point) }; return }
                                 var anchors = RouteGeometry.simplify(line, toleranceMeters: 8)
                                 if anchors.count > 15 { anchors = RouteGeometry.cappedWaypoints(anchors, maximumCount: 15) }
-                                beginAppend(manualMode ? line : anchors)
+                                beginAppend(manualMode ? line : anchors, originalLine: line)
                             })
                 }
                 VStack {
                     HStack {
                         Button { saved = true } label: { Label("Сохранённые", systemImage: "bookmark") }
                             .buttonStyle(.bordered)
+                            .disabled(busy)
                         Spacer()
                         MapLayerPicker(isSatellite: $satellite)
                     }
@@ -186,19 +189,21 @@ struct RoutePlannerView: View {
         beginAppend([point])
     }
 
-    private func beginAppend(_ points: [CLLocationCoordinate2D]) {
+    private func beginAppend(_ points: [CLLocationCoordinate2D], originalLine: [CLLocationCoordinate2D]? = nil) {
         guard !busy, !points.isEmpty else { return }
         var anchors = points
+        var fallback = originalLine ?? points
         if let end = coordinates.last {
             anchors.insert(end, at: 0)
+            fallback.insert(end, at: 0)
         }
         guard anchors.count > 1 else { drawing = []; return }
         if manualMode { sections.append(anchors); drawing = []; return }
         busy = true
-        Task { await appendRoute(anchors) }
+        Task { await appendRoute(anchors, fallback: fallback) }
     }
 
-    @MainActor private func appendRoute(_ anchors: [CLLocationCoordinate2D]) async {
+    @MainActor private func appendRoute(_ anchors: [CLLocationCoordinate2D], fallback: [CLLocationCoordinate2D]) async {
         defer { busy = false; drawing = [] }
         var result: [CLLocationCoordinate2D] = [anchors[0]]
         do {
@@ -216,8 +221,8 @@ struct RoutePlannerView: View {
                 }
                 let direct = RouteGeometry.distance(of: [source, target])
                 if route.distance > max(direct * 2.5, direct + 100) {
-                    pendingManual = anchors
-                    detourWarning = true
+                    pendingManual = fallback
+                    manualFallbackReason = "Пешеходный путь слишком длинный. Можно добавить участок без привязки к дорогам."
                     return
                 }
                 var segment = Array(repeating: CLLocationCoordinate2D(), count: route.polyline.pointCount)
@@ -226,7 +231,8 @@ struct RoutePlannerView: View {
             }
             if result.count > 1 { sections.append(result) }
         } catch {
-            message = "Не удалось проложить этот участок. Предыдущий маршрут сохранён. Попробуй более короткий отрезок вдоль дороги."
+            pendingManual = fallback
+            manualFallbackReason = "Пешеходный путь недоступен. Можно добавить участок без привязки к дорогам."
         }
     }
 }
@@ -238,6 +244,8 @@ private struct PlannedRouteDetailView: View {
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @State private var cameraPosition = MapCameraPosition.automatic
     @State private var showOfflineMapDownload = false
+    @State private var showOfflinePreview = false
+    @State private var offlineViewport = RunViewport()
 
     private var coordinates: [CLLocationCoordinate2D] {
         route.coordinates.map(\.coordinate)
@@ -246,93 +254,38 @@ private struct PlannedRouteDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Map(position: $cameraPosition) {
-                    if let userCoordinate = locationService.coordinate {
-                        Annotation("", coordinate: userCoordinate, anchor: .center) {
-                            UserLocationMapDot()
+                Group {
+                    if showOfflinePreview {
+                        GeometryReader { geometry in
+                            OfflineRunMap(
+                                viewport: offlineViewport, width: Double(geometry.size.width),
+                                centerRequest: 0, lines: [coordinates], planned: [],
+                                location: locationService.coordinate, height: 420
+                            )
                         }
+                    } else {
+                        onlineMap
                     }
-
-                    if coordinates.count > 1 {
-                        MapPolyline(coordinates: coordinates)
-                            .stroke(.black.opacity(0.55), lineWidth: 10)
-                        MapPolyline(coordinates: coordinates)
-                            .stroke(Color.runAccent, lineWidth: 4)
-                    }
-
-                    if let first = coordinates.first {
-                        Annotation("Старт", coordinate: first, anchor: .center) {
-                            RouteEndpointMapDot(label: "S", color: .green)
-                        }
-                    }
-                    if let last = coordinates.last, coordinates.count > 1 {
-                        Annotation("Финиш", coordinate: last, anchor: .center) {
-                            RouteEndpointMapDot(label: "F", color: .red)
-                        }
-                    }
-
-                    ForEach(route.kilometerMarkers) { marker in
-                        Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
-                            KilometerMapBadge(kilometer: marker.kilometer)
-                        }
-                    }
-                }
-                .mapStyle(satelliteMapEnabled ? .imagery : .standard)
-                .mapControls {
-                    MapUserLocationButton()
-                    MapCompass()
-                    MapScaleView()
-                }
-                .overlay(alignment: .topTrailing) {
-                    MapLayerPicker(isSatellite: $satelliteMapEnabled)
-                        .padding(12)
                 }
                 .frame(height: 420)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Расстояние")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text(String(format: "%.2f км", route.distanceKilometers))
-                            .font(.title2.bold().monospacedDigit())
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 5) {
-                        Text("Километровые отметки")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text("\(route.kilometerMarkers.count)")
-                            .font(.title2.bold().monospacedDigit())
-                    }
-                }
-                .padding()
-                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                Toggle("Офлайн-карта", isOn: $showOfflinePreview)
 
-                Button {
-                    showOfflineMapDownload = true
-                } label: {
-                    Label("Скачать офлайн-карту маршрута", systemImage: "arrow.down.circle.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.runAccent)
-                .foregroundStyle(.black)
-
-                Text("Сохранён \(route.createdAt.formatted(date: .long, time: .shortened))")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                routeDetails
             }
             .padding()
         }
         .navigationTitle(route.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            guard coordinates.count >= 2 else { return }
             let rect = MKPolyline(coordinates: coordinates, count: coordinates.count).boundingMapRect
             cameraPosition = .rect(rect)
+            var region = MKCoordinateRegion(rect)
+            region.span.latitudeDelta = max(0.005, region.span.latitudeDelta * 1.25)
+            region.span.longitudeDelta = max(0.005, region.span.longitudeDelta * 1.25)
+            offlineViewport.region = region
         }
         .sheet(isPresented: $showOfflineMapDownload) {
             NavigationStack {
@@ -344,5 +297,89 @@ private struct PlannedRouteDetailView: View {
                     }
             }
         }
+    }
+
+    private var onlineMap: some View {
+        Map(position: $cameraPosition) {
+            if let userCoordinate = locationService.coordinate {
+                Annotation("", coordinate: userCoordinate, anchor: .center) {
+                    UserLocationMapDot()
+                }
+            }
+
+            if coordinates.count > 1 {
+                MapPolyline(coordinates: coordinates)
+                    .stroke(.black.opacity(0.55), lineWidth: 10)
+                MapPolyline(coordinates: coordinates)
+                    .stroke(Color.runAccent, lineWidth: 4)
+            }
+
+            if let first = coordinates.first {
+                Annotation("Старт", coordinate: first, anchor: .center) {
+                    RouteEndpointMapDot(label: "S", color: .green)
+                }
+            }
+            if let last = coordinates.last, coordinates.count > 1 {
+                Annotation("Финиш", coordinate: last, anchor: .center) {
+                    RouteEndpointMapDot(label: "F", color: .red)
+                }
+            }
+
+            ForEach(route.kilometerMarkers) { marker in
+                Annotation("\(marker.kilometer) км", coordinate: marker.coordinate, anchor: .center) {
+                    KilometerMapBadge(kilometer: marker.kilometer)
+                }
+            }
+        }
+        .mapStyle(satelliteMapEnabled ? .imagery : .standard)
+        .mapControls {
+            MapUserLocationButton()
+            MapCompass()
+            MapScaleView()
+        }
+        .overlay(alignment: .topTrailing) {
+            MapLayerPicker(isSatellite: $satelliteMapEnabled)
+                .padding(12)
+        }
+    }
+
+    private var routeDetails: some View {
+        VStack(spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Расстояние")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text(String(format: "%.2f км", route.distanceKilometers))
+                        .font(.title2.bold().monospacedDigit())
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 5) {
+                    Text("Километровые отметки")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("\(route.kilometerMarkers.count)")
+                        .font(.title2.bold().monospacedDigit())
+                }
+            }
+            .padding()
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+
+            Button {
+                showOfflineMapDownload = true
+            } label: {
+                Label("Скачать офлайн-карту маршрута", systemImage: "arrow.down.circle.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.runAccent)
+            .foregroundStyle(.black)
+
+            Text("Сохранён \(route.createdAt.formatted(date: .long, time: .shortened))")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
     }
 }

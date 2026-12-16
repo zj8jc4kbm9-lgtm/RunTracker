@@ -6,7 +6,7 @@ import CoreMotion
 final class LocationTrackingManager: NSObject, ObservableObject {
     static let shared = LocationTrackingManager()
     private let liveActivity = RunLiveActivity()
-    private var targetDistance: Double?
+    @Published private(set) var targetDistance: Double?
     private var waterInterval = 0.0
     private var foodInterval = 0.0
     private var nextWater = Double.infinity
@@ -31,7 +31,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private let pedometer = CMPedometer()
     private var useMotion = false
     private let motion = RunningMotion()
-    private var plannedPath: [PlannedRouteCoordinate] = []
+    private(set) var plannedPath: [PlannedRouteCoordinate] = []
     @Published private(set) var profile = StrideProfile.load()
     func clearProfile() {
         guard !isTracking else { return }
@@ -44,11 +44,13 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     var signalLost: Bool {
         guard isTracking, !isPaused, let start = activeSegmentStartedAt else { return false }
-        let date = lastFix?.timestamp ?? start
+        // A fresh but unusable fix can update the accuracy indicator without
+        // advancing the recorded route. Measure outages against accepted fixes.
+        let date = max(start, points.last?.timestamp ?? start)
         return Date().timeIntervalSince(date) > DistanceFilter.gapSeconds
     }
     private var workoutID = UUID()
-    private var activePlan = IntervalPlan()
+    @Published private(set) var activePlan = IntervalPlan()
     private var lastStage = -1
     private var lastPacePrompt = -60.0
 
@@ -319,7 +321,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             return
         }
 
-        activePlan = IntervalPlan.load()
+        activePlan = snapshot.intervalPlan ?? IntervalPlan.load()
+        targetDistance = snapshot.targetDistance
         lastStage = -1
         lastPacePrompt = snapshot.elapsedSeconds
         workoutID = snapshot.workoutID ?? UUID()
@@ -347,7 +350,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             distanceMeters: distanceMeters,
             points: points,
             trailingGapMeters: trailingGapMeters,
-            plannedPath: plannedPath.isEmpty ? nil : plannedPath
+            plannedPath: plannedPath.isEmpty ? nil : plannedPath,
+            targetDistance: targetDistance,
+            intervalPlan: activePlan
         )
 
         do {
@@ -411,7 +416,8 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         for point in newPoints.sorted(by: { $0.timestamp < $1.timestamp }) {
             if point.timestamp >= start, point.timestamp <= now.addingTimeInterval(2),
                point.timestamp > (lastFix?.timestamp ?? .distantPast),
-               point.horizontalAccuracy >= 0 {
+               point.horizontalAccuracy.isFinite, point.horizontalAccuracy >= 0,
+               CLLocationCoordinate2DIsValid(point.coordinate) {
                 lastFix = point
             }
             guard var accepted = filter.accept(point, since: start, elapsed: accumulatedSeconds,

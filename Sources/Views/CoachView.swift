@@ -12,7 +12,7 @@ struct CoachView: View {
     let runs: [RunRecord]
     let tracking: Bool
     let connected: Bool
-    @State private var useAI = true
+    @AppStorage("coachUseOnlinePlan") private var useAI = true
     @State private var planJob: Task<Void, Never>?
     private var onlinePlan: Bool { ai.isReady && connected && useAI }
     let apply: (CoachWorkout) -> Void

@@ -83,7 +83,7 @@ struct OfflineMapsView: View {
                                 systemImage: routePack?.state == .complete ? "checkmark.circle" : "arrow.down.circle"
                             )
                         }
-                        .disabled(busy || routePack?.state == .active || routePack?.state == .complete)
+                        .disabled(busy || hasActiveDownload || routePack?.state == .complete || routePack.map(reachedLimit) == true)
                     }
                 }
             }
@@ -127,10 +127,11 @@ struct OfflineMapsView: View {
         }
         .navigationTitle("Офлайн-карты")
         .onAppear { refresh() }
+        .onChange(of: query) { _, _ in results = [] }
         .onReceive(timer) { _ in
             refresh()
             for pack in packs where pack.state == .active {
-                if pack.progress.countOfTilesCompleted >= 2900 || pack.progress.countOfBytesCompleted >= 45_000_000 {
+                if reachedLimit(pack) {
                     pack.suspend()
                     error = "Достигнут лимит загрузки. Выбери меньший район."
                 }
@@ -150,13 +151,22 @@ struct OfflineMapsView: View {
         }
     }
 
+    private var hasActiveDownload: Bool {
+        (storage.packs ?? []).contains { $0.state == .active }
+    }
+
+    private func reachedLimit(_ pack: MLNOfflinePack) -> Bool {
+        pack.progress.countOfTilesCompleted >= 2900 || pack.progress.countOfBytesCompleted >= 45_000_000
+    }
+
     private func refresh() { packs = storage.packs ?? [] }
 
     private func download(_ route: PlannedRoute) {
-        guard !busy else { return }
+        guard !busy, !hasActiveDownload else { return }
+        refresh()
 
         if let existing = routePack {
-            guard existing.state != .complete && existing.state != .active else { return }
+            guard existing.state != .complete, !reachedLimit(existing) else { return }
             existing.resume()
             refresh()
             return
@@ -207,19 +217,29 @@ struct OfflineMapsView: View {
     }
 
     private func search() {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !term.isEmpty else { return }
+        results = []
         busy = true
         let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = query
+        request.naturalLanguageQuery = term
         request.resultTypes = .address
         Task { @MainActor in
             defer { busy = false }
-            do { results = try await MKLocalSearch(request: request).start().mapItems }
-            catch { self.error = "Не удалось найти населённый пункт. Проверь интернет." }
+            do {
+                let found = try await MKLocalSearch(request: request).start().mapItems
+                guard query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+                results = found
+            } catch {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines) == term {
+                    self.error = "Не удалось найти населённый пункт. Проверь интернет."
+                }
+            }
         }
     }
 
     private func download(_ item: MKMapItem) {
-        guard !busy, !packs.contains(where: { $0.state == .active }) else { return }
+        guard !busy, !hasActiveDownload else { return }
         let center = item.placemark.coordinate
         // CLPlacemark's region is a geocoding estimate, not an administrative boundary.
         let radius = min(15000, max(3000, (item.placemark.region as? CLCircularRegion)?.radius ?? 7000))
@@ -261,6 +281,7 @@ struct OfflineRunMap: UIViewRepresentable {
     var lines: [[CLLocationCoordinate2D]]
     var planned: [CLLocationCoordinate2D]
     var location: CLLocationCoordinate2D?
+    var height: Double = 260
 
     func makeCoordinator() -> Coordinator { Coordinator(viewport) }
     func makeUIView(context: Context) -> MLNMapView {
@@ -268,7 +289,8 @@ struct OfflineRunMap: UIViewRepresentable {
         context.coordinator.centerRequest = centerRequest
         map.delegate = context.coordinator
         if let region = viewport.region {
-            let span = max(0.001, region.span.longitudeDelta)
+            let vertical = region.span.latitudeDelta / max(0.08, cos(region.center.latitude * .pi / 180))
+            let span = max(0.001, region.span.longitudeDelta, vertical * width / height)
             let zoom = min(15, max(10, log2(360 * max(1, width) / (512 * span))))
             map.setCenter(region.center, zoomLevel: zoom, animated: false)
             context.coordinator.centered = true

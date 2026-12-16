@@ -100,8 +100,8 @@ final class CoachAIManager: ObservableObject {
     func generatePlan(settings: CoachSettings, runs: [RunRecord], previousPlan: [CoachWorkout] = [],
                       memoryNotes: String = "", useOnline: Bool, from startDate: Date = Date()) async throws -> CoachPlanResult {
         guard !isResponding && !isGeneratingPlan else { throw CoachAIError.modelBusy }
-        let engine = CoachEngine(settings: settings, runs: runs)
         let calendar = Calendar.current
+        let engine = CoachEngine(settings: settings, runs: runs, calendar: calendar, referenceDate: startDate)
         let today = calendar.startOfDay(for: startDate)
         let planner = try TrainingPlanner(settings: settings, baseline: engine.baseline, today: today, calendar: calendar)
         guard useOnline, isReady, let key else { return try planner.makePlan(strategy: nil) }
@@ -116,7 +116,7 @@ final class CoachAIManager: ObservableObject {
         }.suffix(18).map { workout in
             "\(workout.day.formatted(date: .numeric, time: .omitted)): \(workout.title), \(String(format: "%.1f", workout.kilometers)) км"
         }.joined(separator: "\n")
-        let recentHistory = Self.historySummary(runs) + "\nСведения спортсмена: " + String(memoryNotes.prefix(1500)) +
+        let recentHistory = Self.historySummary(runs.filter { $0.startedAt <= startDate }) + "\nСведения спортсмена: " + String(memoryNotes.prefix(1500)) +
             (planned.isEmpty ? "" : "\nПредыдущий план на последние недели (план, не факт выполнения):\n" + planned + "\nСопоставь его с фактическими пробежками. Не компенсируй пропущенные тренировки резким ростом нагрузки.")
 
         let durationPrompt = Self.durationPrompt(
@@ -165,7 +165,7 @@ final class CoachAIManager: ObservableObject {
     private static func historySummary(_ runs: [RunRecord]) -> String {
         runs.sorted { $0.startedAt > $1.startedAt }.prefix(16).map { run in
             let pace = run.averagePaceSecondsPerKilometer.map { String(format: "%.0f сек/км", $0) } ?? "нет данных"
-            return "\(run.startedAt.formatted(date: .numeric, time: .omitted)): \(String(format: "%.2f", run.distanceKilometers)) км, \(Int(run.duration / 60)) мин, темп \(pace)"
+            return "\(run.startedAt.formatted(date: .numeric, time: .omitted)): \(String(format: "%.2f", run.distanceKilometers)) км, \(String(format: "%.0f", (run.duration / 60).rounded(.towardZero))) мин, темп \(pace)"
         }.joined(separator: "\n")
     }
 
