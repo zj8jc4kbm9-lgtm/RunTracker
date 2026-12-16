@@ -8,10 +8,12 @@ struct ContentView: View {
     @StateObject private var store = RunStore()
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
+    @StateObject private var networkMonitor = NetworkMonitor()
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
-    @AppStorage("offlineRunMap") private var offlineRunMap = false
-    @AppStorage("offlineRunMapDefaultMigrated") private var offlineMapDefaultMigrated = false
+    @AppStorage("offlineRunMap") private var legacyOfflineRunMap = false
+    @AppStorage("runMapMode") private var runMapMode = "automatic"
     @State private var showOfflineMaps = false
+    @State private var showLaunchSplash = true
     @State private var runMapPosition = MapCameraPosition.userLocation(
         followsHeading: false,
         fallback: .automatic
@@ -71,10 +73,18 @@ struct ContentView: View {
             .tag(4)
         }
         .tint(Color.primary)
+        .overlay {
+            if showLaunchSplash {
+                LaunchSplashView {
+                    showLaunchSplash = false
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
+        }
         .onAppear {
-            if !offlineMapDefaultMigrated {
-                offlineRunMap = false
-                offlineMapDefaultMigrated = true
+            if UserDefaults.standard.object(forKey: "runMapMode") == nil {
+                runMapMode = legacyOfflineRunMap ? "offline" : "automatic"
             }
             locationService.start()
         }
@@ -151,6 +161,30 @@ struct ContentView: View {
         routeStore.routes.first { $0.id == selectedRouteID }
     }
 
+    private var isOfflineMapActive: Bool {
+        switch runMapMode {
+        case "offline": return true
+        case "online": return false
+        default: return !networkMonitor.isConnected
+        }
+    }
+
+    private var mapModeTitle: String {
+        switch runMapMode {
+        case "offline": return "Офлайн"
+        case "online": return "Онлайн"
+        default: return "Авто"
+        }
+    }
+
+    private var mapModeIcon: String {
+        switch runMapMode {
+        case "offline": return "map.fill"
+        case "online": return "globe"
+        default: return "arrow.triangle.2.circlepath"
+        }
+    }
+
     private var runScreen: some View {
         NavigationStack {
             ScrollView {
@@ -172,8 +206,32 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             paceCoach
                             IntervalCoach(plan: $intervalPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
-                            Toggle("Голосовые уведомления", isOn: $kilometerVoiceEnabled)
-                                .tint(.green)
+                            HStack(spacing: 12) {
+                                Image(systemName: "speaker.wave.2.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 38, height: 38)
+                                    .background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Голосовые уведомления")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("Озвучивать каждый километр")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer(minLength: 10)
+
+                                Toggle("", isOn: $kilometerVoiceEnabled)
+                                    .labelsHidden()
+                                    .fixedSize()
+                                    .tint(Color.runAccent)
+                                    .accessibilityLabel("Голосовые уведомления")
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 15))
                         }
                         .padding(.top, 10)
                     } label: {
@@ -191,11 +249,42 @@ struct ContentView: View {
                         }.pickerStyle(.menu)
                     }
                     HStack {
-                        Button { showOfflineMaps = true } label: { Label("Офлайн-карты", systemImage: "square.and.arrow.down") }
+                        Button { showOfflineMaps = true } label: {
+                            Label("Офлайн-карты", systemImage: "square.and.arrow.down")
+                        }
                         Spacer()
-                        Toggle("Офлайн", isOn: $offlineRunMap).fixedSize()
-                    }.font(.subheadline)
-                    if offlineRunMap {
+                        Menu {
+                            Button {
+                                runMapMode = "automatic"
+                            } label: {
+                                Label("Автоматически", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            Button {
+                                runMapMode = "online"
+                            } label: {
+                                Label("Всегда онлайн", systemImage: "globe")
+                            }
+                            Button {
+                                runMapMode = "offline"
+                            } label: {
+                                Label("Всегда офлайн", systemImage: "map.fill")
+                            }
+                        } label: {
+                            Label(mapModeTitle, systemImage: mapModeIcon)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .accessibilityLabel("Режим карты")
+                    }
+                    .font(.subheadline)
+
+                    if runMapMode == "automatic" && !networkMonitor.isConnected {
+                        Label("Интернет недоступен — используется офлайн-карта", systemImage: "wifi.slash")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if isOfflineMapActive {
                         OfflineRunMap(coordinates: tracker.routeCoordinates, planned: selectedRoute?.coordinates.map(\.coordinate) ?? [], location: locationService.coordinate)
                             .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 18))
                     } else {
