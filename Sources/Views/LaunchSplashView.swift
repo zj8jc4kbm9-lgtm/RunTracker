@@ -3,7 +3,7 @@ import SwiftUI
 struct LaunchSplashView: View {
     let onFinish: () -> Void
 
-    @Environment(\\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var routeProgress: CGFloat = 0
     @State private var logoScale: CGFloat = 0.94
     @State private var logoOpacity = 0.0
