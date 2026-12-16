@@ -106,7 +106,7 @@ final class CoachAIManager: ObservableObject {
     private func planRequest(_ prompt: String, key: String, preferredModel: String) async throws -> (text: String, model: String) {
         // Try the selected model first, then a small set of currently listed free models.
         // This handles free-provider outages and empty responses without requiring manual model switching.
-        let candidates = Array(([preferredModel] + models.map(\\.id).filter {
+        let candidates = Array(([preferredModel] + models.map(\.id).filter {
             $0 != preferredModel && $0 != CoachOnlineModel.automatic.id && $0.hasSuffix(":free")
         }).prefix(4))
         var lastError: Error?
