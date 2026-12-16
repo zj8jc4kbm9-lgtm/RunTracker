@@ -21,8 +21,8 @@ enum RouteGeometry {
     static func kilometerMarkers(for points: [RoutePoint]) -> [KilometerMarker] {
         guard points.count > 1 else { return [] }
         var markers: [KilometerMarker] = []
-        var cumulativeDistance = 0.0
-        var nextMarkerDistance = 1_000.0
+        var cumulativeDistance = max(0, points.first?.distanceFromPreviousMeters ?? 0)
+        var nextMarkerDistance = (floor(cumulativeDistance / 1_000) + 1) * 1_000
 
         for index in 1..<points.count {
             let segmentDistance = max(0, points[index].distanceFromPreviousMeters ?? 0)

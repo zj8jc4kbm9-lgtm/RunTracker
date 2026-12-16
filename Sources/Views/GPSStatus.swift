@@ -33,12 +33,12 @@ struct GPSStatus: View {
                     Text("Для точного старта дождись зелёного индикатора на открытом месте.")
                 } else {
                     if tracker.signalLost {
-                        Text("Время идёт. После возврата GPS проверим пропущенный участок.")
+                        Text("Время идёт. Проверим пропуск при возврате GPS, на паузе или на финише.")
                     }
                     if tracker.motionUnavailable {
                         Text("Шагомер недоступен. Проверь доступ к движению и фитнесу.")
                     }
-                    if let note = tracker.points.recoveryNote { Text(note) }
+                    if let note = tracker.recoveryNote { Text(note) }
                 }
             }
             .font(.caption).foregroundStyle(.secondary)

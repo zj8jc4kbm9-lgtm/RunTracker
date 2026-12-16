@@ -14,8 +14,11 @@ struct RunHeatmap: View {
             }.pickerStyle(.segmented)
             Map(position: $camera) {
                 ForEach(displayed) { run in
-                    MapPolyline(coordinates: run.points.map(\.coordinate))
-                        .stroke(Color.runAccent.opacity(0.35), lineWidth: 5)
+                    let lines = run.points.recordedLines
+                    ForEach(lines.indices, id: \.self) { index in
+                        MapPolyline(coordinates: lines[index])
+                            .stroke(Color.runAccent.opacity(0.35), lineWidth: 5)
+                    }
                 }
             }.frame(height: 270).clipShape(RoundedRectangle(cornerRadius: 22))
             .onChange(of: limit) { _, _ in camera = .automatic }

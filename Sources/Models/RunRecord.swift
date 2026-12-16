@@ -71,8 +71,9 @@ struct RunRecord: Codable, Identifiable {
     let duration: TimeInterval
     let distanceMeters: Double
     let points: [RoutePoint]
+    var trailingGapMeters: Double? = nil
 
-    var recoveryNote: String? { points.recoveryNote }
+    var recoveryNote: String? { points.recoveryNote(trailing: trailingGapMeters) }
 
     var averagePaceSecondsPerKilometer: Double? {
         guard distanceMeters >= 10 else { return nil }
@@ -99,18 +100,17 @@ struct RunRecord: Codable, Identifiable {
 
         var cumulativeDistance = 0.0
         var nextBoundary = 1_000.0
-        var previousBoundaryTime = points.first?.elapsedSeconds ?? 0
+        var previousBoundaryTime = (points.first?.distanceFromPreviousMeters ?? 0) > 0 ? 0 : (points.first?.elapsedSeconds ?? 0)
         var splits: [RunSplit] = []
 
-        for index in 1..<points.count {
-            let previous = points[index - 1]
-            let current = points[index]
-            let segmentDistance = current.distanceFromPreviousMeters ?? 0
-            guard segmentDistance > 0,
-                  let previousTime = previous.elapsedSeconds,
-                  let currentTime = current.elapsedSeconds,
-                  currentTime >= previousTime else { continue }
-
+        // Include estimates before the first and after the last fix without
+        // fabricating coordinates for these periods.
+        for index in 0...points.count {
+            let atFinish = index == points.count
+            let segmentDistance = (atFinish ? trailingGapMeters : points[index].distanceFromPreviousMeters) ?? 0
+            let previousTime = index == 0 ? 0 : (points[index - 1].elapsedSeconds ?? 0)
+            let currentTime = atFinish ? duration : (points[index].elapsedSeconds ?? 0)
+            guard segmentDistance > 0, currentTime >= previousTime else { continue }
             let segmentStartDistance = cumulativeDistance
             let segmentEndDistance = cumulativeDistance + segmentDistance
 
@@ -275,4 +275,5 @@ struct ActiveRunSnapshot: Codable {
     let elapsedSeconds: TimeInterval
     let distanceMeters: Double
     let points: [RoutePoint]
+    var trailingGapMeters: Double? = nil
 }

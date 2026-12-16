@@ -24,6 +24,10 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private var filter = DistanceFilter()
     @Published private(set) var lastFix: RoutePoint?
     @Published private(set) var motionUnavailable = false
+    @Published private(set) var isFinishing = false
+    @Published private var trailingGapMeters: Double?
+    private var pendingQueries = Set<UUID>()
+    var recoveryNote: String? { points.recoveryNote(trailing: trailingGapMeters) }
     private let pedometer = CMPedometer()
     private var useMotion = false
     private var stride: Double?
@@ -92,6 +96,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     func pause() {
         guard isTracking, !isPaused else { return }
         refreshElapsed()
+        if let segment = activeSegmentStartedAt {
+            checkEdgeGap(segment: segment, lastFix: points.last?.timestamp, end: Date())
+        }
         accumulatedSeconds = elapsedSeconds
         activeSegmentStartedAt = nil
         isPaused = true
@@ -103,7 +110,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     }
 
     func resume() {
-        guard isTracking, isPaused else { return }
+        guard isTracking, isPaused, !isFinishing else { return }
         guard locationManager.authorizationStatus == .authorizedAlways ||
               locationManager.authorizationStatus == .authorizedWhenInUse else {
             errorMessage = "Нет доступа к геопозиции. Проверь разрешения в настройках iPhone."
@@ -121,10 +128,16 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         updateLiveActivity(force: true)
     }
 
-    func finish(save: (RunRecord) -> Bool) -> RunRecord? {
-        guard isTracking else { return nil }
-        refreshElapsed()
-        locationManager.stopUpdatingLocation()
+    func finish(save: (RunRecord) -> Bool) async -> RunRecord? {
+        guard isTracking, !isFinishing else { return nil }
+        isFinishing = true
+        defer { isFinishing = false }
+        if !isPaused { pause() }
+        // Give in-flight Core Motion requests a bounded chance to complete.
+        for _ in 0..<40 {
+            if pendingQueries.isEmpty { break }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        }
         locationManager.allowsBackgroundLocationUpdates = false
 
         let record = RunRecord(
@@ -132,7 +145,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             startedAt: workoutStartedAt ?? Date(),
             duration: elapsedSeconds,
             distanceMeters: distanceMeters,
-            points: points
+            points: points,
+            trailingGapMeters: trailingGapMeters
         )
 
         guard save(record) else {
@@ -252,6 +266,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     private func beginTracking() {
         pendingStart = false
         points = []
+        pendingQueries.removeAll()
+        trailingGapMeters = nil
         workoutID = UUID()
         activePlan = IntervalPlan.load()
         lastStage = -1
@@ -292,6 +308,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         distanceMeters = snapshot.distanceMeters
         announcedKilometer = Int(distanceMeters / 1000)
         points = snapshot.points
+        trailingGapMeters = snapshot.trailingGapMeters
         activeSegmentStartedAt = nil
         isTracking = true
         isPaused = true
@@ -306,7 +323,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             startedAt: startedAt,
             elapsedSeconds: elapsedSeconds,
             distanceMeters: distanceMeters,
-            points: points
+            points: points,
+            trailingGapMeters: trailingGapMeters
         )
 
         do {
@@ -373,10 +391,22 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                point.horizontalAccuracy >= 0 {
                 lastFix = point
             }
-            guard let accepted = filter.accept(point, since: start, elapsed: accumulatedSeconds,
+            guard var accepted = filter.accept(point, since: start, elapsed: accumulatedSeconds,
                                                now: now, resuming: !points.isEmpty) else { continue }
             let previous = points.last
-            let segmentDistance = accepted.distanceFromPreviousMeters ?? 0
+            let startsSegment = previous == nil || accepted.source == .resume
+            if startsSegment {
+                checkEdgeGap(segment: start, lastFix: nil, end: accepted.timestamp)
+                if let trailingGapMeters {
+                    // Carry an earlier paused segment into the new boundary.
+                    // It is already part of distanceMeters.
+                    accepted.distanceFromPreviousMeters = trailingGapMeters
+                    accepted.source = trailingGapMeters > 0 ? .steps : .missing
+                    self.trailingGapMeters = nil
+                }
+            }
+            let segmentDistance = startsSegment
+                ? 0 : (accepted.distanceFromPreviousMeters ?? 0)
             let elapsedAtFix = accepted.elapsedSeconds ?? elapsedSeconds
             distanceMeters += segmentDistance
             let reached = Int(distanceMeters / 1000)
@@ -390,8 +420,8 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
             points.append(accepted)
             if accepted.source != nil {
                 calibrationStart = points.count - 1
-                if accepted.source != .resume, let previous {
-                    recoverGap(from: previous, to: accepted, index: points.count - 1)
+                if !startsSegment, let previous {
+                    recoverGap(from: previous.timestamp, to: accepted.timestamp, index: points.count - 1, edge: false)
                 }
             } else if useMotion && !calibrationPending && points.count - calibrationStart >= 30 {
                 calibrateStride()
@@ -434,26 +464,44 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
         }
     }
 
-    private func recoverGap(from: RoutePoint, to: RoutePoint, index: Int) {
-        let duration = to.timestamp.timeIntervalSince(from.timestamp)
+    // There may be no coordinate at the start, pause or finish. Keep the
+    // estimate separately until a real fix exists, never invent a GPX point.
+    private func checkEdgeGap(segment: Date, lastFix: Date?, end: Date) {
+        guard let from = DistanceFilter.unrecordedStart(segment: segment, lastFix: lastFix, end: end) else { return }
+        if trailingGapMeters == nil { trailingGapMeters = 0 }
+        recoverGap(from: from, to: end, index: points.count, edge: true)
+    }
+
+    private func recoverGap(from: Date, to: Date, index: Int, edge: Bool) {
+        let duration = to.timeIntervalSince(from)
         guard useMotion, duration > DistanceFilter.gapSeconds else { return }
         let id = workoutID
+        let query = UUID()
+        pendingQueries.insert(query)
         let calibrated = stride
-        pedometer.queryPedometerData(from: from.timestamp, to: to.timestamp) { [weak self] data, error in
+        pedometer.queryPedometerData(from: from, to: to) { [weak self] data, error in
             let steps = data?.numberOfSteps.intValue
             let meters = data?.distance?.doubleValue
             Task { @MainActor in
                 guard let self, self.isTracking, self.workoutID == id,
-                      self.points.indices.contains(index), self.points[index].id == to.id,
-                      self.points[index].source == .straight || self.points[index].source == .missing else { return }
+                      self.pendingQueries.remove(query) != nil else { return }
                 guard let steps else { self.motionUnavailable = true; return }
                 self.motionUnavailable = false
                 guard let estimate = DistanceFilter.stepEstimate(steps: steps, sensorMeters: meters,
                                                                  stride: calibrated, seconds: duration) else { return }
-                // Replace a provisional estimate exactly once, never add both.
-                self.distanceMeters = max(0, self.distanceMeters + estimate - (self.points[index].distanceFromPreviousMeters ?? 0))
-                self.points[index].distanceFromPreviousMeters = estimate
-                self.points[index].source = .steps
+                if edge && index == self.points.count {
+                    self.trailingGapMeters = (self.trailingGapMeters ?? 0) + estimate
+                    self.distanceMeters += estimate
+                } else {
+                    guard self.points.indices.contains(index) else { return }
+                    let prior = self.points[index].distanceFromPreviousMeters ?? 0
+                    // A normal recovery replaces the provisional straight line.
+                    // Edge queries cover separate, disjoint active periods.
+                    let replacement = edge ? prior + estimate : estimate
+                    self.distanceMeters = max(0, self.distanceMeters + replacement - prior)
+                    self.points[index].distanceFromPreviousMeters = replacement
+                    self.points[index].source = .steps
+                }
                 let reached = Int(self.distanceMeters / 1000)
                 if reached > self.announcedKilometer && !self.isPaused {
                     self.voice.announce(kilometer: reached, elapsed: self.elapsedSeconds)

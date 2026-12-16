@@ -12,6 +12,8 @@ private struct FlyoverTrack {
     let distances: [Double]
     let lineCoordinates: [CLLocationCoordinate2D]
     let lineTimes: [Double]
+    let breaks: Set<Int>
+    let lineBreaks: Set<Int>
     let totalTime: Double
     let totalDistance: Double
     let bounds: MKMapRect
@@ -27,7 +29,7 @@ private struct FlyoverTrack {
         var t: [Double] = []
         var d: [Double] = []
         var previousTime = 0.0
-        var distance = 0.0
+        var distance = max(0, points.first?.distanceFromPreviousMeters ?? 0)
         for (index, point) in points.enumerated() {
             let raw = (point.elapsedSeconds ?? first) - first
             previousTime = max(previousTime, raw.isFinite ? raw : previousTime)
@@ -45,12 +47,16 @@ private struct FlyoverTrack {
         totalTime = max(0.1, t.last ?? 0)
         times = t
         totalDistance = max(0, run.distanceMeters)
-        let factor = distance > 0 ? totalDistance / distance : 0
+        let factor = distance > 0 ? max(0, totalDistance - (run.trailingGapMeters ?? 0)) / distance : 0
         distances = d.map { $0 * factor }
         // Keep all significant corners while bounding the work done per redraw.
         let strideSize = max(1, Int(ceil(Double(coords.count) / 2400.0)))
         var indices = Array(stride(from: 0, to: coords.count, by: strideSize))
         if let last = coords.indices.last, indices.last != last { indices.append(last) }
+        let boundaries = Set(points.indices.filter { $0 > 0 && points[$0].source != nil })
+        breaks = boundaries
+        indices = Set(indices).union(boundaries).union(boundaries.map { $0 - 1 }).sorted()
+        lineBreaks = Set(indices.indices.filter { boundaries.contains(indices[$0]) })
         lineCoordinates = indices.map { coords[$0] }
         lineTimes = indices.map { t[$0] }
         bounds = coords.count > 1
@@ -76,10 +82,11 @@ private struct FlyoverTrack {
 
     private func position(_ time: Double) -> (CLLocationCoordinate2D, Double)? {
         guard let first = coordinates.first, let last = coordinates.last else { return nil }
-        if time <= 0 { return (first, 0) }
+        if time <= 0 { return (first, distances.first ?? 0) }
         let hi = upperIndex(time, in: times)
         if hi >= coordinates.count { return (last, totalDistance) }
         let lo = max(0, hi - 1)
+        if breaks.contains(hi) { return (coordinates[lo], distances[lo]) }
         let span = times[hi] - times[lo]
         let u = span > 0 ? min(1, max(0, (time - times[lo]) / span)) : 1
         let a = coordinates[lo]
@@ -95,15 +102,25 @@ private struct FlyoverTrack {
         let start = max(0, time - 30)
         let prior = position(start)?.1 ?? 0
         let delta = max(0, distance - prior)
-        let pace = delta >= 10 && time > start ? (time - start) / (delta / 1000) : nil
+        let continuous = !breaks.contains { times[$0] > start && times[$0 - 1] < time }
+        let pace = continuous && delta >= 10 && time > start ? (time - start) / (delta / 1000) : nil
         return Frame(coordinate: coordinate, distance: distance, pace: pace)
     }
 
-    func line(at time: Double, position: CLLocationCoordinate2D) -> [CLLocationCoordinate2D] {
+    func line(at time: Double, position: CLLocationCoordinate2D? = nil) -> MKMultiPolyline? {
         let count = upperIndex(time, in: lineTimes)
-        var result = Array(lineCoordinates.prefix(count))
-        result.append(position)
-        return result
+        var lines: [MKPolyline] = []
+        var part: [CLLocationCoordinate2D] = []
+        for i in 0..<count {
+            if lineBreaks.contains(i) {
+                if part.count > 1 { lines.append(MKPolyline(coordinates: part, count: part.count)) }
+                part.removeAll(keepingCapacity: true)
+            }
+            part.append(lineCoordinates[i])
+        }
+        if let position { part.append(position) }
+        if part.count > 1 { lines.append(MKPolyline(coordinates: part, count: part.count)) }
+        return lines.isEmpty ? nil : MKMultiPolyline(lines)
     }
 }
 
@@ -305,8 +322,8 @@ private struct FlyoverMap: UIViewRepresentable {
         private var startTime: CFTimeInterval?
         private var lastLineTime = -1.0
         private var lastMetricsTime = -1.0
-        private var activeLine: MKPolyline?
-        private var previewLine: MKPolyline?
+        private var activeLine: MKMultiPolyline?
+        private var previewLine: MKMultiPolyline?
         private let marker = MKPointAnnotation()
         private var phase: FlyoverPhase = .loading
         private var cameraCenter: CLLocationCoordinate2D?
@@ -332,8 +349,7 @@ private struct FlyoverMap: UIViewRepresentable {
             flightDistance = min(6500, max(650, track.totalDistance / 7))
             marker.coordinate = first
             map.addAnnotation(marker)
-            if track.lineCoordinates.count > 1 {
-                let line = MKPolyline(coordinates: track.lineCoordinates, count: track.lineCoordinates.count)
+            if let line = track.line(at: track.totalTime) {
                 previewLine = line
                 map.addOverlay(line, level: .aboveRoads)
             }
@@ -406,9 +422,7 @@ private struct FlyoverMap: UIViewRepresentable {
             if wall - lastLineTime >= 0.10 || wall >= duration {
                 lastLineTime = wall
                 marker.coordinate = frame.coordinate
-                let coordinates = parent.track.line(at: routeTime, position: frame.coordinate)
-                if coordinates.count > 1 {
-                    let replacement = MKPolyline(coordinates: coordinates, count: coordinates.count)
+                if let replacement = parent.track.line(at: routeTime, position: frame.coordinate) {
                     if let activeLine { map.removeOverlay(activeLine) }
                     activeLine = replacement
                     map.addOverlay(replacement, level: .aboveRoads)
@@ -431,8 +445,8 @@ private struct FlyoverMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let renderer = MKPolylineRenderer(polyline: line)
+            guard let line = overlay as? MKMultiPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let renderer = MKMultiPolylineRenderer(multiPolyline: line)
             if line === activeLine {
                 renderer.strokeColor = UIColor(red: 0.77, green: 0.97, blue: 0.23, alpha: 1)
                 renderer.lineWidth = 5

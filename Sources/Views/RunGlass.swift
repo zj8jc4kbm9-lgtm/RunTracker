@@ -48,6 +48,9 @@ struct RunFinishPresentation: View {
                         .contentTransition(.numericText())
                     Text("км").font(.headline).foregroundStyle(.secondary)
                 }
+                if let note = run.recoveryNote {
+                    Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
                 if reveal {
                     HStack(spacing: 20) {
                         result("Время", ContentView.timeString(run.duration))
@@ -89,7 +92,7 @@ struct RunFinishPresentation: View {
                 for (i, point) in run.points.enumerated() {
                     let x = (point.longitude - minLon) * cosine * scale + (Double(geo.size.width) - dx * scale) / 2
                     let y = Double(geo.size.height) - ((point.latitude - minLat) * scale + (Double(geo.size.height) - dy * scale) / 2)
-                    if i == 0 { p.move(to: CGPoint(x: x, y: y)) }
+                    if i == 0 || point.source != nil { p.move(to: CGPoint(x: x, y: y)) }
                     else { p.addLine(to: CGPoint(x: x, y: y)) }
                 }
             }

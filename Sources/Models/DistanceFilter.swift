@@ -2,8 +2,8 @@ import Foundation
 import CoreLocation
 
 extension Array where Element == RoutePoint {
-    var recoveryNote: String? {
-        var steps = 0.0, straight = 0.0, gaps = 0
+    func recoveryNote(trailing: Double? = nil) -> String? {
+        var steps = trailing ?? 0, straight = 0.0, gaps = trailing == 0 ? 1 : 0
         for p in self {
             switch p.source {
             case .steps: steps += p.distanceFromPreviousMeters ?? 0
@@ -125,6 +125,12 @@ struct DistanceFilter {
         }
         last = point
         return result(filteredDistance(meters, dt: dt, point: point), nil)
+    }
+
+    // Restrict recovery to active time, even if the last fix predates a pause.
+    static func unrecordedStart(segment: Date, lastFix: Date?, end: Date) -> Date? {
+        let start = max(segment, lastFix ?? segment)
+        return end.timeIntervalSince(start) > gapSeconds ? start : nil
     }
 
     // Prefer a stride measured over a continuous stretch of this run.

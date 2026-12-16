@@ -133,7 +133,7 @@ func testTracking() throws {
     let turn = (0...60).map { i in fix(i, Double(min(i, 30) * 3), Double(max(i - 30, 0) * 3)) }
     precondition(abs(distance(replay(turn)) - 180) < 1)
     let rest = (0...90).map { i in fix(i, i % 2 == 0 ? 4 : -4, accuracy: 8, speed: 0) }
-    precondition(distance(replay(rest)) == 0 && replay(rest).recoveryNote == nil)
+    precondition(distance(replay(rest)) == 0 && replay(rest).recoveryNote() == nil)
     let noise = (0...60).map { i in fix(i, Double(i * 3), i % 2 == 0 ? -2 : 2, accuracy: 12) }
     let raw = RouteGeometry.distance(of: noise.map(\.coordinate))
     let smooth = distance(replay(noise))
@@ -154,6 +154,14 @@ func testTracking() throws {
     precondition(DistanceFilter.stepEstimate(steps: 120, sensorMeters: 135, stride: nil, seconds: 50) == 135)
     precondition(DistanceFilter.stepEstimate(steps: 800, sensorMeters: 800, stride: nil, seconds: 50) == nil)
     precondition(DistanceFilter.stepEstimate(steps: 0, sensorMeters: 0, stride: nil, seconds: 50) == nil)
+    let resumedAt = epoch.addingTimeInterval(80)
+    precondition(DistanceFilter.unrecordedStart(segment: resumedAt, lastFix: epoch,
+                 end: epoch.addingTimeInterval(92)) == nil)
+    precondition(DistanceFilter.unrecordedStart(segment: resumedAt, lastFix: epoch,
+                 end: epoch.addingTimeInterval(110)) == resumedAt)
+    precondition(DistanceFilter.unrecordedStart(segment: epoch, lastFix: resumedAt,
+                 end: epoch.addingTimeInterval(110)) == resumedAt)
+    precondition([RoutePoint]().recoveryNote(trailing: 63)?.contains("63") == true)
     var legacy = fix(0, 0)
     legacy.speed = nil
     legacy.speedAccuracy = nil
@@ -162,6 +170,13 @@ func testTracking() throws {
     let run = RunRecord(id: UUID(), startedAt: epoch, duration: 102,
                         distanceMeters: distance(recovered + resumed), points: recovered + resumed)
     precondition(run.fastestTime(forDistanceMeters: 100) == nil)
+    let finished = RunRecord(id: UUID(), startedAt: epoch, duration: 400,
+                             distanceMeters: distance(baseline) + 750, points: baseline, trailingGapMeters: 750)
+    let restored = try JSONDecoder().decode(RunRecord.self, from: JSONEncoder().encode(finished))
+    precondition(restored.kilometerSplits.count == 1 && restored.kilometerMarkers.isEmpty)
+    precondition(restored.recoveryNote?.contains("750") == true && restored.points.count == baseline.count)
+    precondition(restored.fastestTime(forDistanceMeters: 1000) == nil)
+    print("PASS: missing GPS at pause and finish, saved estimate, no synthetic positions or records")
     let file = try GPXExporter.export(run)
     defer { try? FileManager.default.removeItem(at: file) }
     let xml = try String(contentsOf: file, encoding: .utf8)

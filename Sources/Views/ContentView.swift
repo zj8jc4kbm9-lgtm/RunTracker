@@ -298,7 +298,9 @@ struct ContentView: View {
                             metric(title: "Прогноз финиша", value: tracker.distanceMeters > 50 ? Self.timeString(tracker.elapsedSeconds + remaining * tracker.elapsedSeconds / tracker.distanceMeters) : "—", unit: "общее время")
                         }
                     }
-                    if tracker.isTracking {
+                    if tracker.isFinishing {
+                        ProgressView("Сохраняем дистанцию…")
+                    } else if tracker.isTracking {
                         HStack(spacing: 12) {
                             if tracker.isPaused {
                                 Button {
@@ -353,7 +355,12 @@ struct ContentView: View {
             }
             .confirmationDialog("Завершить тренировку?", isPresented: $confirmFinish, titleVisibility: .visible) {
                 Button("Сохранить и завершить", role: .destructive) {
-                    if let run = tracker.finish(save: { store.add($0) }) { finishCount += 1; completedRun = run }
+                    Task { @MainActor in
+                        if let run = await tracker.finish(save: { store.add($0) }) {
+                            finishCount += 1
+                            completedRun = run
+                        }
+                    }
                 }
                 Button("Продолжить запись", role: .cancel) {}
             }
