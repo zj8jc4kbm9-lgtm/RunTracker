@@ -4,7 +4,7 @@ import Charts
 import Pow
 
 struct ContentView: View {
-    @StateObject private var tracker = LocationTrackingManager()
+    @StateObject private var tracker = LocationTrackingManager.shared
     @StateObject private var store = RunStore()
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
@@ -19,6 +19,10 @@ struct ContentView: View {
         fallback: .automatic
     )
     @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
+    @AppStorage("waterReminderEnabled") private var waterReminderEnabled = false
+    @AppStorage("waterReminderMinutes") private var waterReminderMinutes = 20
+    @AppStorage("foodReminderEnabled") private var foodReminderEnabled = false
+    @AppStorage("foodReminderMinutes") private var foodReminderMinutes = 40
     @State private var selectedTab = 0
     @State private var selectedRouteID: UUID?
     @State private var period = 0
@@ -232,6 +236,34 @@ struct ContentView: View {
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 15))
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("Питание и питьё", systemImage: "drop.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                Toggle("Напоминания о питье", isOn: $waterReminderEnabled).tint(.runAccent)
+                                if waterReminderEnabled {
+                                    Picker("Интервал питья", selection: $waterReminderMinutes) {
+                                        ForEach([10, 15, 20, 25, 30, 45, 60], id: \.self) { minutes in
+                                            Text("\(minutes) мин").tag(minutes)
+                                        }
+                                    }.pickerStyle(.menu)
+                                }
+                                Divider()
+                                Toggle("Напоминания о питании", isOn: $foodReminderEnabled).tint(.runAccent)
+                                if foodReminderEnabled {
+                                    Picker("Интервал питания", selection: $foodReminderMinutes) {
+                                        ForEach([15, 20, 30, 40, 45, 60, 90], id: \.self) { minutes in
+                                            Text("\(minutes) мин").tag(minutes)
+                                        }
+                                    }.pickerStyle(.menu)
+                                }
+                                Text("Голосовые напоминания по времени движения, без интернета. Интервалы выбираешь сам; на паузе отсчёт останавливается.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .font(.subheadline)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 15))
+                            .disabled(tracker.isTracking)
                         }
                         .padding(.top, 10)
                     } label: {
@@ -396,7 +428,7 @@ struct ContentView: View {
                         }
                     } else {
                         Button {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { tracker.start() }
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { tracker.start(targetDistance: selectedRoute?.distanceMeters) }
                         } label: {
                             Label("Начать тренировку", systemImage: "play.fill")
                                 .font(.headline)
