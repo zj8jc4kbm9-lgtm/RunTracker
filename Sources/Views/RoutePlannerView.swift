@@ -237,6 +237,7 @@ private struct PlannedRouteDetailView: View {
 
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @State private var cameraPosition = MapCameraPosition.automatic
+    @State private var showOfflineMapDownload = false
 
     private var coordinates: [CLLocationCoordinate2D] {
         route.coordinates.map(\.coordinate)
@@ -309,6 +310,18 @@ private struct PlannedRouteDetailView: View {
                 .padding()
                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
 
+                Button {
+                    showOfflineMapDownload = true
+                } label: {
+                    Label("Скачать офлайн-карту маршрута", systemImage: "arrow.down.circle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.runAccent)
+                .foregroundStyle(.black)
+
                 Text("Сохранён \(route.createdAt.formatted(date: .long, time: .shortened))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -320,6 +333,16 @@ private struct PlannedRouteDetailView: View {
         .onAppear {
             let rect = MKPolyline(coordinates: coordinates, count: coordinates.count).boundingMapRect
             cameraPosition = .rect(rect)
+        }
+        .sheet(isPresented: $showOfflineMapDownload) {
+            NavigationStack {
+                OfflineMapsView(route: route)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Готово") { showOfflineMapDownload = false }
+                        }
+                    }
+            }
         }
     }
 }
