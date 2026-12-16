@@ -190,7 +190,26 @@ enum OpenRouterClient {
             let finishReason: String?
             enum CodingKeys: String, CodingKey { case message, delta; case finishReason = "finish_reason" }
         }
-        struct Content: Decodable { let content: String? }
+        struct Content: Decodable {
+            let content: String?
+
+            private enum CodingKeys: String, CodingKey { case content }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                if let text = try? container.decode(String.self, forKey: .content) {
+                    content = text
+                } else if let parts = try? container.decode([Part].self, forKey: .content) {
+                    content = parts.compactMap(\.text).joined()
+                } else {
+                    content = nil
+                }
+            }
+
+            private struct Part: Decodable {
+                let text: String?
+            }
+        }
         struct ServiceError: Decodable { let message: String? }
     }
 }
