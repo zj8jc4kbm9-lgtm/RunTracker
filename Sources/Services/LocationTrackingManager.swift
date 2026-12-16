@@ -3,6 +3,13 @@ import CoreLocation
 
 @MainActor
 final class LocationTrackingManager: NSObject, ObservableObject {
+    static let shared = LocationTrackingManager()
+    private let liveActivity = RunLiveActivity()
+    private var targetDistance: Double?
+    private var waterInterval = 0.0
+    private var foodInterval = 0.0
+    private var nextWater = Double.infinity
+    private var nextFood = Double.infinity
     @Published private(set) var points: [RoutePoint] = []
     @Published private(set) var distanceMeters: Double = 0
     @Published private(set) var elapsedSeconds: TimeInterval = 0
@@ -47,9 +54,10 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         restoreCheckpointIfAvailable()
     }
 
-    func start() {
+    func start(targetDistance: Double? = nil) {
         guard !isTracking else { return }
         errorMessage = nil
+        self.targetDistance = targetDistance
         pendingStart = true
 
         switch locationManager.authorizationStatus {
@@ -76,6 +84,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
         locationManager.stopUpdatingLocation()
         saveCheckpoint()
+        updateLiveActivity(force: true)
     }
 
     func resume() {
@@ -94,6 +103,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.startUpdatingLocation()
         saveCheckpoint()
+        updateLiveActivity(force: true)
     }
 
     func finish(save: (RunRecord) -> Bool) -> RunRecord? {
@@ -116,9 +126,11 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             isPaused = true
             voice.stop()
             saveCheckpoint()
+            updateLiveActivity(force: true)
             return nil
         }
         voice.stop()
+        liveActivity.end(distance: distanceMeters, elapsed: elapsedSeconds)
 
         isTracking = false
         isPaused = false
@@ -137,7 +149,11 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
 
 
-        if isTracking && !isPaused { updateCoach() }
+        if isTracking && !isPaused {
+            updateCoach()
+            updateFuelReminders()
+        }
+        if isTracking { updateLiveActivity() }
 
         // Periodic checkpoint protects the timer even if GPS updates are sparse.
         if isTracking, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
@@ -184,6 +200,39 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
     }
 
+    private func updateLiveActivity(force: Bool = false) {
+        guard isTracking, let startedAt = workoutStartedAt else { return }
+        liveActivity.update(startedAt: startedAt, distance: distanceMeters, elapsed: elapsedSeconds,
+                            running: !isPaused, currentPace: currentPaceSecondsPerKilometer(),
+                            targetDistance: targetDistance, force: force)
+    }
+
+    private func configureFuelReminders() {
+        let defaults = UserDefaults.standard
+        waterInterval = defaults.bool(forKey: "waterReminderEnabled") ?
+            Double(max(1, defaults.object(forKey: "waterReminderMinutes") as? Int ?? 20)) * 60 : 0
+        foodInterval = defaults.bool(forKey: "foodReminderEnabled") ?
+            Double(max(1, defaults.object(forKey: "foodReminderMinutes") as? Int ?? 40)) * 60 : 0
+        nextWater = waterInterval > 0 ? (floor(elapsedSeconds / waterInterval) + 1) * waterInterval : .infinity
+        nextFood = foodInterval > 0 ? (floor(elapsedSeconds / foodInterval) + 1) * foodInterval : .infinity
+    }
+
+    private func updateFuelReminders() {
+        var water = false
+        var food = false
+        if waterInterval > 0, elapsedSeconds >= nextWater {
+            water = true
+            nextWater = (floor(elapsedSeconds / waterInterval) + 1) * waterInterval
+        }
+        if foodInterval > 0, elapsedSeconds >= nextFood {
+            food = true
+            nextFood = (floor(elapsedSeconds / foodInterval) + 1) * foodInterval
+        }
+        if water && food { voice.speak("Напоминание о питье и питании.", independent: true) }
+        else if water { voice.speak("Напоминание: проверь, не пора ли попить.", independent: true) }
+        else if food { voice.speak("Напоминание: не забудь про питание.", independent: true) }
+    }
+
     private func beginTracking() {
         pendingStart = false
         points = []
@@ -201,12 +250,14 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         isTracking = true
         isPaused = false
         isRecoveredSession = false
+        configureFuelReminders()
 
         locationManager.allowsBackgroundLocationUpdates = true
 
         locationManager.showsBackgroundLocationIndicator = true
         locationManager.startUpdatingLocation()
         saveCheckpoint()
+        updateLiveActivity(force: true)
     }
 
     private func restoreCheckpointIfAvailable() {
@@ -229,6 +280,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         isTracking = true
         isPaused = true
         isRecoveredSession = true
+        configureFuelReminders()
     }
 
     private func saveCheckpoint() {
