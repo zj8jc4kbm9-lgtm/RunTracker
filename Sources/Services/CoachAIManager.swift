@@ -5,129 +5,119 @@ import CryptoKit
 @MainActor
 final class CoachAIManager: ObservableObject {
     @Published private(set) var isReady = false
-    @Published private(set) var isDownloading = false
+    @Published private(set) var isConnecting = false
     @Published private(set) var isGeneratingPlan = false
     @Published private(set) var isResponding = false
-    @Published private(set) var downloadProgress = 0.0
     @Published private(set) var planProgress = 0.0
     @Published private(set) var errorMessage: String?
+    @Published private(set) var models: [CoachOnlineModel] = [.automatic]
+    @Published private(set) var selectedModel = CoachOnlineModel.automatic.id
+    @Published private(set) var authorizationPending = false
 
-    let catalog = CoachModelDescriptor.current
-    private let inference = VentoInference()
-    private var chatSession: CoachLocalSession?
-    private var chatHistory: [CoachLocalSession.Message] = []
-    private let modelURL: URL
+    private var key: String?
+    private var verifier: String?
 
     init() {
-        let root = catalog.rootDirectory
-        let canonical = root.appendingPathComponent("model.gguf")
-        // Reuse the already-downloaded GGUF from the previous package layout.
-        // Do not delete the user's 1.32 GB download when updating.
-        let name = (catalog.fileName as NSString).lastPathComponent
-        var existing: URL?
-        if Self.hasExpectedModel(at: canonical, catalog: catalog) {
-            existing = canonical
-        } else if let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
-            for case let file as URL in entries where file.lastPathComponent == name {
-                if Self.hasExpectedModel(at: file, catalog: catalog) {
-                    existing = file
-                    break
-                }
-            }
+        key = CoachKeychain.read()
+        isReady = key != nil && UserDefaults.standard.bool(forKey: "coachOnlineConsent")
+        let stored = UserDefaults.standard.string(forKey: "coachOnlineModel") ?? CoachOnlineModel.automatic.id
+        if stored.hasSuffix(":free") || stored == CoachOnlineModel.automatic.id { selectedModel = stored }
+        // The GGUF was downloaded separately by previous app versions.
+        if let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let legacy = root.appendingPathComponent("RunTrackerModels", isDirectory: true)
+            if FileManager.default.fileExists(atPath: legacy.path) { try? FileManager.default.removeItem(at: legacy) }
         }
-        modelURL = existing ?? canonical
-        isReady = Self.hasExpectedModel(at: modelURL, catalog: catalog)
     }
 
-    var modelDisplayName: String { catalog.displayName }
-    var modelSizeDescription: String { catalog.downloadDescription }
+    var modelDisplayName: String {
+        models.first(where: { $0.id == selectedModel })?.name ?? selectedModel
+    }
 
-    func download() async {
-        guard !isDownloading, !isReady else { return }
-        isDownloading = true
-        downloadProgress = 0
-        errorMessage = nil
-        defer { isDownloading = false }
-
+    func beginAuthorization() -> URL? {
         do {
-            let fileURL = modelURL
-            if !Self.hasExpectedModel(at: fileURL, catalog: catalog) {
-                guard let remote = URL(string: "https://huggingface.co/\(catalog.repositoryID)/resolve/main/\(catalog.fileName)") else {
-                    throw URLError(.badURL)
-                }
-                let transfer = VentoDownloadDelegate(destination: fileURL) { [weak self] value in
-                    Task { @MainActor in self?.updateDownloadProgress(value) }
-                }
-                try await transfer.download(from: remote)
-            }
-            guard Self.hasExpectedModel(at: fileURL, catalog: catalog) else {
-                throw CoachAIError.modelSizeMismatch
-            }
+            let auth = try OpenRouterClient.authorization()
+            verifier = auth.verifier
+            authorizationPending = true
+            errorMessage = nil
+            return auth.url
+        } catch { errorMessage = error.localizedDescription; return nil }
+    }
 
-            let expectedHash = catalog.sha256
-            let actualHash = try await Task.detached(priority: .utility) {
-                try sha256File(at: fileURL)
-            }.value
-            guard actualHash == expectedHash else {
-                try? FileManager.default.removeItem(at: fileURL)
-                throw CoachAIError.modelChecksumMismatch
-            }
-
+    func connect(code: String) async {
+        guard !isConnecting, let verifier else { return }
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        isConnecting = true
+        errorMessage = nil
+        defer { isConnecting = false }
+        do {
+            let newKey = try await OpenRouterClient.exchange(code: clean, verifier: verifier)
+            try CoachKeychain.write(newKey)
+            key = newKey
+            UserDefaults.standard.set(true, forKey: "coachOnlineConsent")
             isReady = true
-            downloadProgress = 1
-            chatSession = nil
-            chatHistory.removeAll()
-        } catch {
-            isReady = false
-            errorMessage = error.localizedDescription
-        }
+            authorizationPending = false
+            self.verifier = nil
+            await refreshModels()
+        } catch { errorMessage = error.localizedDescription }
     }
 
-    private func updateDownloadProgress(_ value: Double) {
-        downloadProgress = min(1, max(0, value))
+    func disconnect() {
+        guard !isResponding && !isGeneratingPlan else { return }
+        CoachKeychain.remove()
+        key = nil
+        verifier = nil
+        authorizationPending = false
+        isReady = false
+        errorMessage = nil
+        UserDefaults.standard.removeObject(forKey: "coachOnlineConsent")
     }
 
-    func respond(to prompt: String) async throws -> String {
-        guard isReady, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
-            throw CoachAIError.modelNotInstalled
-        }
-        guard !isGeneratingPlan && !isResponding else {
-            throw CoachAIError.modelBusy
-        }
-        if chatSession == nil {
-            chatSession = CoachLocalSession(
-                inference: inference,
-                url: modelURL,
-                context: catalog.contextTokens,
-                json: false,
-                messages: [.system(Self.chatSystemPrompt)] + chatHistory
-            )
-        }
-        guard let chatSession else { throw CoachAIError.modelNotInstalled }
+    func refreshModels() async {
+        do {
+            let available = try await OpenRouterClient.models()
+            models = available
+            if !available.contains(where: { $0.id == selectedModel }) { selectModel(CoachOnlineModel.automatic.id) }
+        } catch { errorMessage = "Не удалось обновить список моделей. Можно попробовать автовыбор." }
+    }
+
+    func selectModel(_ model: String) {
+        guard !isResponding && !isGeneratingPlan, models.contains(where: { $0.id == model }) else { return }
+        selectedModel = model
+        UserDefaults.standard.set(model, forKey: "coachOnlineModel")
+    }
+
+    func respond(to prompt: String, history: [CoachOnlineMessage],
+                 onText: ((String) -> Void)? = nil) async throws -> String {
+        guard isReady, let key else { throw CoachAIError.modelNotInstalled }
+        guard !isGeneratingPlan && !isResponding else { throw CoachAIError.modelBusy }
         isResponding = true
         defer { isResponding = false }
-        let raw = try await chatSession.respond(to: String(prompt.prefix(5000)))
-        chatHistory = Array(chatSession.messages.dropFirst().suffix(6))
-        return Self.cleanModelOutput(raw)
+        let context = [CoachOnlineMessage(role: "system", content: Self.chatSystemPrompt)]
+            + Array(history.suffix(24))
+            + [CoachOnlineMessage(role: "user", content: String(prompt.prefix(16000)))]
+        let answer = try await OpenRouterClient.complete(key: key, model: selectedModel, messages: context,
+                                                         stream: true, maxTokens: 3000, onText: onText)
+        return Self.cleanModelOutput(answer)
     }
 
-    func resetConversation() {
-        chatSession = nil
-        chatHistory.removeAll()
+    func resetConversation() {}
+
+    private func planRequest(_ prompt: String, key: String, model: String) async throws -> String {
+        try await OpenRouterClient.complete(key: key, model: model,
+            messages: [.init(role: "system", content: Self.planSystemPrompt),
+                       .init(role: "user", content: prompt)], stream: false, maxTokens: 6000)
     }
 
     func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
-        guard isReady, Self.hasExpectedModel(at: modelURL, catalog: catalog) else {
-            throw CoachAIError.modelNotInstalled
-        }
+        guard isReady, let key else { throw CoachAIError.modelNotInstalled }
+        let model = selectedModel
         guard !settings.pain else { throw CoachAIError.pain }
         guard !isResponding && !isGeneratingPlan else { throw CoachAIError.modelBusy }
         let engine = CoachEngine(settings: settings, runs: runs)
         guard engine.baseline > 0 else { throw CoachAIError.missingBase }
         guard (2...6).contains(settings.weekdays.count) else { throw CoachAIError.invalidTrainingDays }
 
-        // Release the conversational context before creating the structured-output session.
-        chatSession = nil
         isGeneratingPlan = true
         planProgress = 0
         defer { isGeneratingPlan = false }
@@ -158,9 +148,8 @@ final class CoachAIManager: ObservableObject {
             raceDate: settings.raceDate
         )
 
-        let session = CoachLocalSession(inference: inference, url: modelURL, context: catalog.contextTokens, json: true, messages: [.system(Self.planSystemPrompt)])
         do {
-            let durationRaw = try await session.respond(to: durationPrompt)
+            let durationRaw = try await planRequest(durationPrompt, key: key, model: model)
             let duration = try Self.decodeDuration(durationRaw)
             let weeks = raceWeeks ?? duration.weeks
             guard (4...52).contains(weeks) else { throw CoachAIError.invalidDuration }
@@ -196,10 +185,7 @@ final class CoachAIManager: ObservableObject {
                     totalWeeks: weeks
                 )
 
-                // Reset the message history between blocks. The GGUF stays loaded,
-                // while the prompt cache can reuse the common system instruction.
-                session.messages = [.system(Self.planSystemPrompt)]
-                let raw = try await session.respond(to: prompt)
+                let raw = try await planRequest(prompt, key: key, model: model)
                 let block = try Self.decodeBlock(
                     raw,
                     startWeek: blockStart,
@@ -232,12 +218,6 @@ final class CoachAIManager: ObservableObject {
             planProgress = 0
             throw error
         }
-    }
-
-    private static func hasExpectedModel(at url: URL, catalog: CoachModelDescriptor) -> Bool {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attributes[.size] as? NSNumber)?.int64Value else { return false }
-        return size == catalog.expectedBytes
     }
 
     private static func historySummary(_ runs: [RunRecord]) -> String {
@@ -491,7 +471,7 @@ final class CoachAIManager: ObservableObject {
     }
 
     private static let chatSystemPrompt = """
-    Ты Vento Coach — персональный беговой тренер внутри RunTracker. Ты ведёшь нормальный живой диалог со спортсменом, а не выдаёшь шаблонные справки.
+    Ты RunTracker Coach — персональный беговой тренер внутри RunTracker. Ты ведёшь нормальный живой диалог со спортсменом, а не выдаёшь шаблонные справки.
 
     Стиль общения:
     - Всегда отвечай по-русски, естественно, прямо и уважительно. Подстраивайся под тон собеседника, но не изображай человека и не используй искусственную фамильярность.
@@ -515,7 +495,7 @@ final class CoachAIManager: ObservableObject {
     """
 
     private static let planSystemPrompt = """
-    Ты Vento Coach — осторожный специалист по любительской беговой подготовке. Работаешь только с данными, переданными приложением. Не выдумывай историю, пульсовые зоны или медицинские факты. Для структурированных запросов возвращай только требуемый JSON. Не ставь диагнозы и не обещай спортивный результат. Предлагай консервативную нагрузку, дни отдыха и постепенную прогрессию.
+    Ты RunTracker Coach — осторожный специалист по любительской беговой подготовке. Работаешь только с данными, переданными приложением. Не выдумывай историю, пульсовые зоны или медицинские факты. Для структурированных запросов возвращай только требуемый JSON. Не ставь диагнозы и не обещай спортивный результат. Предлагай консервативную нагрузку, дни отдыха и постепенную прогрессию.
     """
 }
 
@@ -559,7 +539,7 @@ enum CoachAIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .modelNotInstalled: "Сначала загрузи модель ИИ."
+        case .modelNotInstalled: "Сначала подключи OpenRouter."
         case .modelBusy: "ИИ уже выполняет другой запрос. Подожди завершения и попробуй снова."
         case .modelSizeMismatch: "Размер скачанной модели не совпадает с опубликованным файлом. Удали загрузку и попробуй снова."
         case .modelChecksumMismatch: "Проверка целостности модели не пройдена. Файл удалён, попробуй скачать заново."
@@ -576,12 +556,3 @@ enum CoachAIError: LocalizedError {
     }
 }
 
-private func sha256File(at url: URL) throws -> String {
-    let file = try FileHandle(forReadingFrom: url)
-    defer { try? file.close() }
-    var hasher = SHA256()
-    while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
-        hasher.update(data: chunk)
-    }
-    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-}
