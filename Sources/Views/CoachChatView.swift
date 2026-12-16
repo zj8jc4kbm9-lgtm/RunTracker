@@ -1,14 +1,14 @@
 import SwiftUI
 
-struct CoachChatMessage: Identifiable {
-    enum Role: String {
+struct CoachChatMessage: Identifiable, Codable, Equatable {
+    enum Role: String, Codable {
         case user
         case assistant
     }
 
-    let id = UUID()
+    var id = UUID()
     let role: Role
-    let text: String
+    var text: String
 }
 
 struct CoachChatView: View {
@@ -20,6 +20,8 @@ struct CoachChatView: View {
     let planRationale: String?
     let tracking: Bool
     @Binding var messages: [CoachChatMessage]
+    let memoryNotes: String
+    @State private var streamedText = ""
 
     @State private var question = ""
     @State private var busy = false
@@ -32,7 +34,7 @@ struct CoachChatView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Диалог с тренером")
                         .font(.headline)
-                    Text("Vento Coach · локальная модель")
+                    Text("Онлайн · бесплатная модель")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -62,8 +64,11 @@ struct CoachChatView: View {
                         }
 
                         if busy {
-                            typingIndicator
-                                .id("typing")
+                            if streamedText.isEmpty {
+                                typingIndicator.id("typing")
+                            } else {
+                                messageBubble(CoachChatMessage(role: .assistant, text: streamedText)).id("typing")
+                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -76,6 +81,7 @@ struct CoachChatView: View {
                         }
                     }
                 }
+                .onChange(of: streamedText) { _, _ in proxy.scrollTo("typing", anchor: .bottom) }
                 .onChange(of: busy) { _, value in
                     if value {
                         withAnimation(.easeOut(duration: 0.2)) {
@@ -83,6 +89,10 @@ struct CoachChatView: View {
                         }
                     }
                 }
+            }
+
+            if !busy && !runs.isEmpty {
+                suggestionButton("Разобрать последнюю пробежку", prompt: "Разбери мою последнюю завершённую пробежку по имеющимся данным, сопоставь её с предыдущими и предложи разумное восстановление. Не выдумывай показатели, которых нет.")
             }
 
             if messages.isEmpty && !busy {
@@ -157,7 +167,7 @@ struct CoachChatView: View {
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 7) {
-                Text("Привет! Я Vento Coach.")
+                Text("Привет! Я RunTracker Coach.")
                     .font(.subheadline.weight(.semibold))
                 Text("Можем обсудить твои пробежки, темп, восстановление, нагрузку или подготовку к конкретной дистанции. Я буду учитывать доступную историю тренировок и контекст нашего разговора, а не отвечать на каждый вопрос отдельно от предыдущих.")
                     .font(.subheadline)
@@ -237,8 +247,10 @@ struct CoachChatView: View {
         let query = String(rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000))
         guard !query.isEmpty else { return }
 
+        let history = messages.suffix(24).map { CoachOnlineMessage(role: $0.role.rawValue, content: String($0.text.prefix(6000))) }
         question = ""
         error = nil
+        streamedText = ""
         messages.append(CoachChatMessage(role: .user, text: query))
         busy = true
 
@@ -257,7 +269,7 @@ struct CoachChatView: View {
             return "\(run.startedAt.formatted(date: .abbreviated, time: .omitted)): \(String(format: "%.1f км, %.0f мин, средний темп %.1f мин/км", run.distanceKilometers, run.duration / 60, pace))"
         }.joined(separator: "\n")
 
-        let upcomingPlan = plan.prefix(8).map { workout in
+        let upcomingPlan = plan.filter { $0.day >= Calendar.current.startOfDay(for: Date()) }.prefix(12).map { workout in
             "\(workout.day.formatted(date: .abbreviated, time: .omitted)): \(workout.title), \(String(format: "%.1f км", workout.kilometers)) — \(workout.explanation)"
         }.joined(separator: "\n")
 
@@ -265,11 +277,12 @@ struct CoachChatView: View {
         Актуальный контекст спортсмена в RunTracker:
         Целевая дистанция: \(settings.distance) км.
         \(durationContext)
-        Средний недельный объём за последние 28 дней: \(String(format: "%.1f", engine.baseline)) км.
+        Текущая недельная база (история за 28 дней или ручная оценка): \(String(format: "%.1f", engine.baseline)) км.
         Самая длинная пробежка за последние 28 дней: \(String(format: "%.1f", engine.longest)) км.
         Доступные дни для тренировок: \(settings.weekdays.sorted()) (1 — воскресенье, 2 — понедельник и далее).
         Повышенная усталость: \(settings.tired).
         Новая или усиливающаяся боль: \(settings.pain).
+        Долговременные заметки, указанные спортсменом: \(String(memoryNotes.prefix(3000)))
         Последние пробежки:
         \(recent.isEmpty ? "Нет сохранённых пробежек." : recent)
         Ближайшие тренировки из плана:
@@ -284,11 +297,15 @@ struct CoachChatView: View {
         job = Task { @MainActor in
             defer {
                 busy = false
+                streamedText = ""
                 job = nil
             }
 
             do {
-                let response = try await ai.respond(to: prompt)
+                let response = try await ai.respond(to: prompt, history: Array(history)) { text in
+                    streamedText = text
+                }
+                try Task.checkCancellation()
                 messages.append(CoachChatMessage(role: .assistant, text: response))
             } catch is CancellationError {
                 error = "Запрос отменён."
