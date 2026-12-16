@@ -7,6 +7,8 @@ struct RunActivityAttributes: ActivityAttributes {
         var elapsedSeconds: Double
         var averagePace: Double?
         var runningSince: Date?
+        var currentPace: Double? = nil
+        var remainingMeters: Double? = nil
     }
     var startedAt: Date
 }
