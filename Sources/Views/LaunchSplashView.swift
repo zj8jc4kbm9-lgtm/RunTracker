@@ -3,87 +3,43 @@ import SwiftUI
 struct LaunchSplashView: View {
     let onFinish: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\\.accessibilityReduceMotion) private var reduceMotion
     @State private var routeProgress: CGFloat = 0
-    @State private var logoScale: CGFloat = 0.88
+    @State private var logoScale: CGFloat = 0.94
     @State private var logoOpacity = 0.0
-    @State private var titleOpacity = 0.0
-    @State private var glow = 0.18
+    @State private var glowOpacity = 0.35
     @State private var overlayOpacity = 1.0
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.025, green: 0.035, blue: 0.025), .black],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+            Color.black.ignoresSafeArea()
 
-            Circle()
-                .fill(Color.runAccent.opacity(glow * 0.17))
-                .frame(width: 310, height: 310)
-                .blur(radius: 78)
-
-            Circle()
-                .stroke(Color.runAccent.opacity(0.09), lineWidth: 1)
-                .frame(width: 280, height: 280)
-            Circle()
-                .stroke(Color.runAccent.opacity(0.045), lineWidth: 1)
-                .frame(width: 350, height: 350)
-
-            VStack(spacing: 20) {
-                ZStack {
-                    Image("RunTrackerMark")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 248, height: 248)
-
-                    // The route inside the R is traced on at launch, climbing
-                    // from the lower trail toward the mountain summit.
+            Image("RunTrackerMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 286, height: 286)
+                .overlay {
                     MountainRouteTrace()
                         .trim(from: 0, to: routeProgress)
                         .stroke(
-                            Color.white.opacity(0.92),
-                            style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round)
+                            Color.runAccent.opacity(0.34),
+                            style: StrokeStyle(lineWidth: 13, lineCap: .round, lineJoin: .round)
                         )
-                        .blur(radius: 3)
-                        .blendMode(.screen)
-                        .frame(width: 248, height: 248)
+                        .blur(radius: 9)
+                        .frame(width: 286, height: 286)
 
                     MountainRouteTrace()
                         .trim(from: 0, to: routeProgress)
                         .stroke(
                             Color.runAccent,
-                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
                         )
-                        .frame(width: 248, height: 248)
-
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: Color.runAccent, radius: 8)
-                        .opacity(routeProgress > 0.98 ? 1 : 0)
-                        .offset(x: 55, y: -48)
+                        .shadow(color: Color.runAccent.opacity(glowOpacity), radius: 8)
+                        .frame(width: 286, height: 286)
                 }
                 .scaleEffect(logoScale)
                 .opacity(logoOpacity)
-                .shadow(color: Color.runAccent.opacity(0.13), radius: 24)
-                .frame(height: 250)
-
-                VStack(spacing: 9) {
-                    Text("RUNTRACKER")
-                        .font(.system(size: 25, weight: .black, design: .rounded))
-                        .tracking(5)
-                        .foregroundStyle(.white)
-
-                    Text("RUN YOUR OWN LINE")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .tracking(3.5)
-                        .foregroundStyle(Color.runAccent)
-                }
-                .opacity(titleOpacity)
-            }
+                .shadow(color: Color.runAccent.opacity(0.12), radius: 26)
         }
         .opacity(overlayOpacity)
         .accessibilityElement(children: .ignore)
@@ -93,32 +49,28 @@ struct LaunchSplashView: View {
                 logoScale = 1
                 logoOpacity = 1
                 routeProgress = 1
-                titleOpacity = 1
-                try? await Task.sleep(for: .milliseconds(650))
+                try? await Task.sleep(for: .milliseconds(500))
             } else {
-                withAnimation(.spring(response: 0.72, dampingFraction: 0.78)) {
+                withAnimation(.easeOut(duration: 0.55)) {
                     logoScale = 1
                     logoOpacity = 1
                 }
-                try? await Task.sleep(for: .milliseconds(280))
+                try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 1.35)) {
+                withAnimation(.easeInOut(duration: 1.65)) {
                     routeProgress = 1
                 }
-                withAnimation(.easeOut(duration: 0.55).delay(0.75)) {
-                    titleOpacity = 1
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    glowOpacity = 0.9
                 }
-                withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
-                    glow = 1
-                }
-                try? await Task.sleep(for: .milliseconds(2450))
+                try? await Task.sleep(for: .milliseconds(2050))
             }
 
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.34)) {
+            withAnimation(.easeOut(duration: 0.32)) {
                 overlayOpacity = 0
             }
-            try? await Task.sleep(for: .milliseconds(360))
+            try? await Task.sleep(for: .milliseconds(340))
             guard !Task.isCancelled else { return }
             onFinish()
         }
