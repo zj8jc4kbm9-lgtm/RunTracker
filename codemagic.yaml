@@ -19,6 +19,11 @@ workflows:
       - name: Package unsigned IPA
         script: |
           set -e
+          APP="$CM_BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/RunTracker.app"
+          test -d "$APP/PlugIns/RunWidget.appex"
+          /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/PlugIns/RunWidget.appex/Info.plist"
           mkdir -p Payload
           cp -R "$CM_BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/RunTracker.app" Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload RunTracker-unsigned.ipa
