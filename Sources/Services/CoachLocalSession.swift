@@ -109,7 +109,7 @@ enum OpenRouterClient {
         }
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 180
+        request.timeoutInterval = 120
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("RunTracker Coach", forHTTPHeaderField: "X-Title")
