@@ -109,7 +109,7 @@ final class CoachAIManager: ObservableObject {
                        .init(role: "user", content: prompt)], stream: false, maxTokens: 6000)
     }
 
-    func generatePlan(settings: CoachSettings, runs: [RunRecord], from startDate: Date = Date()) async throws -> CoachPlanResult {
+    func generatePlan(settings: CoachSettings, runs: [RunRecord], previousPlan: [CoachWorkout] = [], memoryNotes: String = "", from startDate: Date = Date()) async throws -> CoachPlanResult {
         guard isReady, let key else { throw CoachAIError.modelNotInstalled }
         let model = selectedModel
         guard !settings.pain else { throw CoachAIError.pain }
@@ -139,7 +139,15 @@ final class CoachAIManager: ObservableObject {
             raceWeeks = nil
         }
 
-        let recentHistory = Self.historySummary(runs)
+        let planned = previousPlan.filter {
+            $0.day >= (calendar.date(byAdding: .day, value: -28, to: today) ?? today) &&
+            $0.day < firstTrainingWeek
+        }.suffix(18).map { workout in
+            "\(workout.day.formatted(date: .numeric, time: .omitted)): \(workout.title), \(String(format: "%.1f", workout.kilometers)) км"
+        }.joined(separator: "\n")
+        let recentHistory = Self.historySummary(runs) + "\nСведения спортсмена: " + String(memoryNotes.prefix(1500)) +
+            (planned.isEmpty ? "" : "\nПредыдущий план на последние недели (план, не факт выполнения):\n" + planned + "\nСопоставь его с фактическими пробежками. Не компенсируй пропущенные тренировки резким ростом нагрузки.")
+
         let durationPrompt = Self.durationPrompt(
             settings: settings,
             engine: engine,
