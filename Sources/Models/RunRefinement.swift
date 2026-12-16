@@ -53,7 +53,7 @@ enum RunRefinement {
         var timeWithSpeed = 0.0, drift = 0.0
         var previous = a
         var directionChanges = 0, lastSide = 0.0, lastMovement = 0.0
-        var meanAccuracy = 0.0
+        var meanAccuracy = 0.0, maxOffset = 0.0
         for p in section.dropFirst() {
             let dx = (p.longitude - a.longitude) * east
             let dy = (p.latitude - a.latitude) * north
@@ -61,6 +61,7 @@ enum RunRefinement {
             let side = (dy * x - dx * y) / span
             // Reject hairpins, corners and broad curves, even under weak GPS.
             guard projection >= along - 1, abs(side) < min(5, span * 0.19) else { return nil }
+            maxOffset = max(maxOffset, abs(side))
             let movement = side - lastSide
             if abs(movement) > 0.8 {
                 if movement * lastMovement < 0 { directionChanges += 1 }
@@ -90,7 +91,7 @@ enum RunRefinement {
             if directionChanges >= 3 && meanAccuracy >= 6 {
                 // Both the long baseline and measured speed contradict the zigzag.
                 target = speedDistance + (chord - speedDistance) * min(0.45, drift / seconds)
-            } else if meanAccuracy <= 5 && directionChanges == 0 &&
+            } else if meanAccuracy <= 5 && directionChanges == 0 && maxOffset <= 0.75 &&
                         abs(speedDistance - chord) > 0.03 * chord {
                 target = chord
             } else { return nil }

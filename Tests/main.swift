@@ -263,6 +263,22 @@ func testTracking() throws {
     precondition(EstimatedPath.matches(points: gapPoints, plan: route).isEmpty)
     precondition(RunRefinement.refine(gapPoints).adjustment == 0)
     precondition(RunRefinement.refine(replay(turn)).adjustment == 0)
+    for corner in 1...23 {
+        let shifted = (0...24).map { i in
+            fix(i, Double(min(i, corner) * 3), Double(max(i - corner, 0) * 3))
+        }
+        let hairpin = (0...24).map { i in
+            fix(i, Double((corner - abs(i - corner)) * 3))
+        }
+        for route in [shifted, hairpin] {
+            let result = RunRefinement.refine(replay(route))
+            precondition(result.adjustment == 0 && abs(distance(result.points) - 72) < 0.1)
+        }
+    }
+    let biased = (0...80).map { i in fix(i, Double(i * 3), speed: 3.2) }
+    let corrected = RunRefinement.refine(replay(biased))
+    precondition(abs(distance(corrected.points) - 240) < 0.1)
+    print("PASS: 46 corner and hairpin placements, straight-line speed bias")
     let bends = (0...200).map { i -> RoutePoint in
         let angle = Double(i) * 2 * Double.pi / 100
         return fix(i, cos(angle) * 50, sin(angle) * 50, accuracy: 9, speed: .pi)
