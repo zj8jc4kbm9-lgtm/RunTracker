@@ -13,6 +13,12 @@ enum OfflineMapStyle {
 }
 
 struct OfflineMapsView: View {
+    let route: PlannedRoute?
+
+    init(route: PlannedRoute? = nil) {
+        self.route = route
+    }
+
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var packs: [MLNOfflinePack] = []
@@ -40,6 +46,48 @@ struct OfflineMapsView: View {
                 if busy { ProgressView() }
                 Text("Одна загрузка за раз. Для больших городов лучше выбрать район. Спутник доступен онлайн.").font(.caption)
             }
+            if let route {
+                Section("Офлайн-карта маршрута") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(route.name).font(.headline)
+                        Text(String(format: "%.2f км", route.distanceKilometers))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("Скачается область примерно в 750 м по обе стороны маршрута. Это позволит открыть его без мобильного интернета.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if let pack = routePack {
+                            if pack.state == .complete {
+                                Label("Карта маршрута доступна офлайн", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            } else {
+                                let progress = pack.progress
+                                ProgressView(
+                                    value: Double(progress.countOfResourcesCompleted),
+                                    total: max(1, Double(progress.countOfResourcesExpected), Double(progress.countOfResourcesCompleted))
+                                )
+                                Text(String(format: "%.1f МБ · %llu тайлов", Double(progress.countOfBytesCompleted) / 1_000_000, progress.countOfTilesCompleted))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Button {
+                            download(route)
+                        } label: {
+                            Label(
+                                routePack?.state == .active ? "Загрузка карты…" :
+                                    (routePack?.state == .complete ? "Карта загружена" :
+                                        (routePack == nil ? "Скачать карту вдоль маршрута" : "Продолжить загрузку")),
+                                systemImage: routePack?.state == .complete ? "checkmark.circle" : "arrow.down.circle"
+                            )
+                        }
+                        .disabled(busy || routePack?.state == .active || routePack?.state == .complete)
+                    }
+                }
+            }
+
             Section("Загруженные карты") {
                 if packs.isEmpty { Text("Нет карт").foregroundStyle(.secondary) }
                 ForEach(Array(packs.enumerated()), id: \.offset) { _, pack in
@@ -94,7 +142,69 @@ struct OfflineMapsView: View {
         } message: { Text(error ?? "") }
     }
 
+    private var routePack: MLNOfflinePack? {
+        guard let route else { return nil }
+        let prefix = "route:\(route.id.uuidString)|"
+        return packs.first {
+            (String(data: $0.context, encoding: .utf8) ?? "").hasPrefix(prefix)
+        }
+    }
+
     private func refresh() { packs = storage.packs ?? [] }
+
+    private func download(_ route: PlannedRoute) {
+        guard !busy else { return }
+
+        if let existing = routePack {
+            guard existing.state != .complete && existing.state != .active else { return }
+            existing.resume()
+            refresh()
+            return
+        }
+
+        let coordinates = route.coordinates.map(\.coordinate)
+        guard coordinates.count >= 2 else {
+            error = "В сохранённом маршруте недостаточно точек для загрузки карты."
+            return
+        }
+
+        let latitudes = coordinates.map(\.latitude)
+        let longitudes = coordinates.map(\.longitude)
+        let midLatitude = ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2
+        let latitudePadding = 750.0 / 111_000.0
+        let longitudePadding = 750.0 / (111_000.0 * max(0.15, cos(midLatitude * .pi / 180)))
+
+        let southWest = CLLocationCoordinate2D(
+            latitude: max(-85, (latitudes.min() ?? 0) - latitudePadding),
+            longitude: max(-180, (longitudes.min() ?? 0) - longitudePadding)
+        )
+        let northEast = CLLocationCoordinate2D(
+            latitude: min(85, (latitudes.max() ?? 0) + latitudePadding),
+            longitude: min(180, (longitudes.max() ?? 0) + longitudePadding)
+        )
+
+        let bounds = MLNCoordinateBounds(sw: southWest, ne: northEast)
+        let region = MLNTilePyramidOfflineRegion(
+            styleURL: OfflineMapStyle.url,
+            bounds: bounds,
+            fromZoomLevel: 11,
+            toZoomLevel: 16
+        )
+        let context = Data("route:\(route.id.uuidString)|\(route.name)".utf8)
+
+        busy = true
+        storage.addPack(for: region, withContext: context) { pack, err in
+            DispatchQueue.main.async {
+                busy = false
+                if let err {
+                    error = "Не удалось скачать карту маршрута: \(err.localizedDescription)"
+                } else {
+                    pack?.resume()
+                    refresh()
+                }
+            }
+        }
+    }
 
     private func search() {
         busy = true
