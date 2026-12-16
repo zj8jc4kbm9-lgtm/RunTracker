@@ -15,14 +15,19 @@ struct CoachView: View {
 
     @StateObject private var ai = CoachAIManager()
     @State private var settings = CoachSettings.load()
-    @State private var plan: [CoachWorkout] = []
+    @State private var plan: [CoachWorkout] = CoachPersistence.loadPlan()?.workouts ?? []
     @State private var generation = 0
     @State private var week = 0
     @State private var isGeneratingPlan = false
     @State private var generationError: String?
-    @State private var durationRationale: String?
+    @State private var durationRationale: String? = CoachPersistence.loadPlan()?.durationRationale
     @State private var selectedSection: CoachSection = .chat
-    @State private var chatMessages: [CoachChatMessage] = []
+    @State private var chatMessages: [CoachChatMessage] = CoachPersistence.loadChat()
+    @State private var consent = false
+    @State private var authorizationCode = ""
+    @State private var showCoachOptions = false
+    @AppStorage("coachMemoryNotes") private var memoryNotes = ""
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var engine: CoachEngine { CoachEngine(settings: settings, runs: runs) }
@@ -56,7 +61,8 @@ struct CoachView: View {
                                 planWeeks: plan.isEmpty ? nil : settings.weeks,
                                 planRationale: durationRationale,
                                 tracking: tracking,
-                                messages: $chatMessages
+                                messages: $chatMessages,
+                                memoryNotes: memoryNotes
                             )
                         } else {
                             planSection
@@ -66,7 +72,18 @@ struct CoachView: View {
                 .padding()
             }
             .navigationTitle("ИИ-тренер")
+            .toolbar {
+                if ai.isReady {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showCoachOptions = true } label: { Image(systemName: "ellipsis.circle") }
+                            .accessibilityLabel("Подключение и память тренера")
+                    }
+                }
+            }
         }
+        .task { if ai.isReady { await ai.refreshModels() } }
+        .sheet(isPresented: $showCoachOptions) { coachOptions }
+        .onChange(of: chatMessages) { _, value in CoachPersistence.saveChat(value) }
         .onChange(of: settings) { oldValue, value in
             value.save()
             let preparationChanged =
@@ -82,6 +99,7 @@ struct CoachView: View {
                 week = 0
                 generationError = nil
                 durationRationale = nil
+                CoachPersistence.clearPlan()
             }
         }
     }
@@ -105,7 +123,7 @@ struct CoachView: View {
 
             if ai.isReady {
                 HStack(spacing: 8) {
-                    Label(ai.modelDisplayName, systemImage: "cpu")
+                    Label("Онлайн", systemImage: "cloud")
                     Text("·")
                     Text(String(format: "База %.1f км/нед", engine.baseline))
                         .monospacedDigit()
@@ -149,7 +167,7 @@ struct CoachView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("План ещё не создан", systemImage: "calendar.badge.plus")
                         .font(.headline)
-                    Text("Укажи цель и доступные дни. Vento Coach оценит твою текущую базу, самостоятельно определит срок подготовки и составит план.")
+                    Text("Укажи цель и доступные дни. ИИ-тренер оценит твою текущую базу, самостоятельно определит срок подготовки и составит план.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -273,6 +291,7 @@ struct CoachView: View {
                     defer { isGeneratingPlan = false }
                     do {
                         let generated = try await ai.generatePlan(settings: settings, runs: runs)
+                        CoachPersistence.savePlan(generated)
                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8)) {
                             plan = generated.workouts
                             settings.weeks = generated.weeks
@@ -316,7 +335,7 @@ struct CoachView: View {
             if isGeneratingPlan {
                 ProgressView(value: ai.planProgress)
                     .tint(.runAccent)
-                Text("Vento Coach формирует план блоками и проверяет нагрузку. \(Int(ai.planProgress * 100))%")
+                Text("ИИ-тренер формирует план блоками и проверяет нагрузку. \(Int(ai.planProgress * 100))%")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -392,59 +411,71 @@ struct CoachView: View {
 
     private var modelSetup: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("ИИ-тренер пока не установлен", systemImage: "lock.fill")
-                .font(.headline)
-
-            Text("Скачай Vento Coach один раз. После установки анализ пробежек, генерация планов и общение с тренером будут работать непосредственно на iPhone — без обязательного интернета и облачной подписки.")
+            Label("Подключить ИИ-тренера", systemImage: "sparkles").font(.headline)
+            Text("RunTracker использует бесплатные онлайн-модели через OpenRouter. Войди в свой аккаунт или создай бесплатный — подписка RunTracker и загрузка нейросети не нужны.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 12) {
-                Image(systemName: "cpu")
-                    .font(.title2)
-                    .foregroundStyle(Color.runAccent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ai.modelDisplayName)
-                        .font(.headline)
-                    Text(ai.modelSizeDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if ai.isDownloading {
-                    Text("\(Int(ai.downloadProgress * 100))%")
-                        .font(.headline.monospacedDigit())
-                }
-            }
-
-            if ai.isDownloading {
-                ProgressView(value: ai.downloadProgress)
-                    .tint(.runAccent)
-                Text("Загрузка модели… Не закрывай приложение до завершения.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
+            Label("Требуется интернет", systemImage: "wifi")
+            Label("Только бесплатные модели; доступность и лимиты зависят от OpenRouter", systemImage: "checkmark.circle")
+            Label("GPS и запись тренировок работают отдельно, без интернета", systemImage: "location")
+            Text("При запросах к тренеру сообщения, сводка пробежек (дата, расстояние, время, темп), цель, план и сведения, которые ты сам укажешь, передаются OpenRouter и выбранному поставщику ИИ. GPS-координаты маршрутов не отправляются. Политики хранения данных зависят от сервиса.")
+                .font(.caption).foregroundStyle(.secondary)
+            Link("Политика конфиденциальности OpenRouter", destination: URL(string: "https://openrouter.ai/privacy")!)
+                .font(.caption)
+            Toggle("Согласен на передачу данных для работы тренера", isOn: $consent)
+                .font(.subheadline)
+                .tint(.runAccent)
             Button {
-                Task { await ai.download() }
+                if let url = ai.beginAuthorization() { openURL(url) }
             } label: {
-                Label(ai.isDownloading ? "Загрузка…" : "Скачать модель ИИ", systemImage: "arrow.down.circle.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                Label(ai.authorizationPending ? "Начать вход заново" : "Подключить через OpenRouter", systemImage: "arrow.up.right.square")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
             }
             .modifier(RunGlassButton(prominent: true))
-            .tint(.runAccent)
-            .foregroundStyle(.black)
-            .disabled(ai.isDownloading)
-
-            if let error = ai.errorMessage {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+            .tint(.runAccent).foregroundStyle(.black)
+            .disabled(!consent || ai.isConnecting)
+            if ai.authorizationPending {
+                Text("После входа и подтверждения доступа OpenRouter покажет одноразовый код. Скопируй его сюда (это не API-ключ). Код действует 10 минут.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Одноразовый код", text: $authorizationCode)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                Button(ai.isConnecting ? "Подключение…" : "Подтвердить код") {
+                    Task { await ai.connect(code: authorizationCode); if ai.isReady { authorizationCode = "" } }
+                }.buttonStyle(.borderedProminent).tint(.runAccent).foregroundStyle(.black)
+                    .disabled(!consent || ai.isConnecting || authorizationCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            if let error = ai.errorMessage { Text(error).font(.footnote).foregroundStyle(.red) }
         }
         .padding(18)
         .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var coachOptions: some View {
+        NavigationStack {
+            Form {
+                Section("Подключение") {
+                    Picker("Бесплатная модель", selection: Binding(get: { ai.selectedModel }, set: { ai.selectModel($0) })) {
+                        ForEach(ai.models) { model in Text(model.name).tag(model.id) }
+                    }.disabled(ai.isResponding || ai.isGeneratingPlan)
+                    Button("Обновить список моделей") { Task { await ai.refreshModels() } }
+                    Link("Условия и лимиты OpenRouter", destination: URL(string: "https://openrouter.ai/pricing")!)
+                    Button("Отключить аккаунт", role: .destructive) {
+                        ai.disconnect()
+                        consent = false
+                        showCoachOptions = false
+                    }.disabled(ai.isResponding || ai.isGeneratingPlan)
+                    Text("Отключение удаляет ключ с устройства. При необходимости отозвать его можно в аккаунте OpenRouter. История чата и план остаются на iPhone.")
+                        .font(.caption)
+                    if let error = ai.errorMessage { Text(error).foregroundStyle(.red).font(.caption) }
+                }
+                Section("Память тренера") {
+                    Text("Укажи важные цели, опыт, привычки и ограничения. Эти заметки сохраняются на iPhone и передаются модели при запросах. Их можно исправить или удалить в любое время.")
+                        .font(.caption)
+                    TextEditor(text: $memoryNotes).frame(minHeight: 140)
+                    Button("Очистить заметки", role: .destructive) { memoryNotes = "" }
+                }
+            }
+            .navigationTitle("ИИ-тренер").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { showCoachOptions = false } } }
+        }
     }
 }
