@@ -75,7 +75,16 @@ final class KilometerVoice: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayer
         if warning {
             speak("Через десять секунд — " + title)
         } else {
-            speak(stage.duration > 0 ? title + ". " + duration(Double(stage.duration)) : title)
+            if stage.byDistance {
+                let km = stage.target / 1000
+                let meters = stage.target % 1000
+                var parts = [title + "."]
+                if km > 0 { parts.append("\(km) " + RunVoiceBank.form(km, ["километр", "километра", "километров"])) }
+                if meters > 0 { parts.append("\(meters) " + RunVoiceBank.form(meters, ["метр", "метра", "метров"])) }
+                speak(parts.joined(separator: " "))
+            } else {
+                speak(stage.target > 0 ? title + ". " + duration(Double(stage.target)) : title)
+            }
         }
     }
 

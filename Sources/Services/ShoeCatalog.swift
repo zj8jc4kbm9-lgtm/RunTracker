@@ -32,13 +32,73 @@ enum ShoeCatalog {
         return URLSession(configuration: config)
     }()
 
+    private struct BMAIProduct: Decodable {
+        struct Photo: Decodable {
+            let thumbnail: String?
+            let src: String?
+        }
+        let id: Int
+        let name: String
+        let images: [Photo]
+
+        var match: ShoeMatch? {
+            guard let brand = name.range(of: "BMAI", options: .caseInsensitive),
+                  !name.localizedCaseInsensitiveContains("relax slide") else { return nil }
+            let prefix = name[..<brand.lowerBound].lowercased()
+            let variant = prefix.contains("nam ") ? " · мужские" : prefix.contains("nữ ") ? " · женские" : ""
+            let title = String(name[brand.lowerBound...]).replacingOccurrences(of: "Mile42", with: "Mile 42")
+            let photo = [images.first?.thumbnail, images.first?.src].compactMap { value -> URL? in
+                guard let value, let url = URL(string: value), url.scheme == "https",
+                      url.host == "bmai.com.vn", url.path.hasPrefix("/wp-content/uploads/") else { return nil }
+                return url
+            }.first
+            return ShoeMatch(name: title, shop: "BMAI Vietnam" + variant, image: photo, id: "bmai/\(id)")
+        }
+    }
+
+    static func filterBMAI(_ rows: [ShoeMatch], query: String) -> [ShoeMatch] {
+        func key(_ text: String) -> String {
+            text.lowercased().filter { $0.isLetter || $0.isNumber }.replacingOccurrences(of: "hyber", with: "hyper")
+        }
+        let words = query.split(whereSeparator: { $0.isWhitespace }).map { key(String($0)) }
+        return rows.filter { row in
+            let name = key(row.name)
+            return words.allSatisfy { name.contains($0) }
+        }
+    }
+
+    // WooCommerce category 70 contains running shoes and recovery slides.
+    static func bmaiShoes() async -> (rows: [ShoeMatch], complete: Bool) {
+        var rows: [ShoeMatch] = []
+        var seen = Set<Int>()
+        var page = 1
+        do {
+            while !Task.isCancelled {
+                let endpoint = "https://bmai.com.vn/wp-json/wc/store/v1/products?category=70&per_page=100&page=\(page)&_fields=id,name,images,sku"
+                guard let url = URL(string: endpoint) else { break }
+                let (data, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { break }
+                let products = try JSONDecoder().decode([BMAIProduct].self, from: data)
+                let fresh = products.filter { seen.insert($0.id).inserted }
+                rows += fresh.compactMap { $0.match }
+                let pages = http.value(forHTTPHeaderField: "X-WP-TotalPages").flatMap { Int($0) }
+                if pages.map({ page >= $0 }) ?? (products.count < 100) { return (rows, true) }
+                if fresh.isEmpty { break }
+                page += 1
+            }
+        } catch { return (rows, false) }
+        return (rows, false)
+    }
+
     static func search(_ query: String) async -> (matches: [ShoeMatch], failures: Int) {
         async let first = fetch("www.blacktoerunning.com", "BlackToe Running", query)
         async let second = fetch("www.runninglabstore.com", "Running Lab", query)
+        async let regional = bmaiShoes()
         let groups = await [first, second]
+        let catalog = await regional
         var seen = Set<String>()
-        let rows = groups.compactMap { $0 }.flatMap { $0 }
-        return (rows.filter { seen.insert($0.id).inserted }, groups.filter { $0 == nil }.count)
+        let rows = filterBMAI(catalog.rows, query: query) + groups.compactMap { $0 }.flatMap { $0 }
+        return (rows.filter { seen.insert($0.id).inserted }, groups.filter { $0 == nil }.count + (catalog.complete ? 0 : 1))
     }
 
     private static func fetch(_ host: String, _ shop: String, _ query: String) async -> [ShoeMatch]? {

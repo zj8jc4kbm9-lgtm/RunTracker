@@ -390,7 +390,10 @@ func testCheckpointSettings() throws {
     let snapshotData = try JSONEncoder().encode(snapshot)
     let restored = try JSONDecoder().decode(ActiveRunSnapshot.self, from: snapshotData)
     precondition(restored.targetDistance == 5000)
-    precondition(restored.intervalPlan?.stage(at: 700) == intervals.stage(at: 700))
+    precondition(restored.intervalPlan == intervals)
+    var restoredProgress = IntervalPlan.Progress()
+    let timeStage = restoredProgress.update(intervals, elapsed: 700, meters: 1800, points: [])
+    precondition(timeStage.index == 5 && timeStage.remaining == 5 && !timeStage.byDistance)
 
     var oldFields = try JSONSerialization.jsonObject(with: snapshotData) as! [String: Any]
     oldFields.removeValue(forKey: "targetDistance")
@@ -639,4 +642,59 @@ do {
         else { fatalError("Missing embedded voice clip for \(phrase)") }
     }
     print("PASS: offline speech routing and Russian number forms")
+}
+
+do {
+    let old = Data(#"{"enabled":true,"warmup":300,"effort":60,"recovery":30,"repetitions":2,"cooldown":180}"#.utf8)
+    var plan = try JSONDecoder().decode(IntervalPlan.self, from: old)
+    precondition(plan.warmupMeters == nil && plan.cooldownMeters == nil)
+    precondition(IntervalPlan.parseKilometers("1,5") == 1500 && IntervalPlan.parseKilometers("0.075") == 75)
+    for bad in ["-1", "1.0001", "100.1", "1,2.3", ""] { precondition(IntervalPlan.parseKilometers(bad) == nil) }
+    var progress = IntervalPlan.Progress()
+    let normal = progress.update(plan, elapsed: 480, meters: 2200, points: [])
+    precondition(normal.title == "Заминка" && normal.remaining == 180)
+    plan.warmupMeters = 1000
+    plan.cooldownMeters = 500
+    let decoded = try JSONDecoder().decode(IntervalPlan.self, from: JSONEncoder().encode(plan))
+    precondition(plan == decoded)
+    func fix(_ t: Double, _ delta: Double) -> RoutePoint {
+        RoutePoint(location: CLLocation(latitude: 50, longitude: 10), elapsedSeconds: t, distanceFromPreviousMeters: delta)
+    }
+    var track = [fix(0, 0), fix(290, 970)]
+    progress = IntervalPlan.Progress()
+    let waiting = progress.update(plan, elapsed: 297, meters: 970, points: track)
+    precondition(waiting.byDistance && waiting.remaining == 30 && waiting.index == 0)
+    track.append(fix(310, 60))
+    let work = progress.update(plan, elapsed: 315, meters: 1030, points: track)
+    precondition(work.index == 1 && work.remaining == 45 && progress.warmupEnd == 300)
+    let checkpoint = ActiveRunSnapshot(startedAt: today, elapsedSeconds: 315, distanceMeters: 1030,
+                                       points: track, intervalPlan: plan, intervalProgress: progress)
+    let restored = try JSONDecoder().decode(ActiveRunSnapshot.self, from: JSONEncoder().encode(checkpoint))
+    precondition(restored.isRestorable)
+    progress = restored.intervalProgress!
+    let delayed = progress.update(plan, elapsed: 360, meters: 990, points: track)
+    precondition(delayed.index == 2 && delayed.remaining == 30)
+    track += [fix(470, 450), fix(490, 60)]
+    let cooling = progress.update(plan, elapsed: 490, meters: 1540, points: track)
+    precondition(cooling.byDistance && cooling.remaining == 470 && cooling.title == "Заминка")
+    track[1].distanceFromPreviousMeters = 980
+    progress.invalidateDistance()
+    precondition(progress.update(plan, elapsed: 500, meters: 1550, points: track).remaining == 470)
+    precondition(progress.update(plan, elapsed: 640, meters: 2020, points: track).target == 0)
+    precondition(progress.update(plan, elapsed: 641, meters: 2010, points: track).target == 0)
+    plan.cooldownMeters = nil
+    progress = IntervalPlan.Progress()
+    let timed = progress.update(plan, elapsed: 500, meters: 1550, points: track)
+    precondition(!timed.byDistance && timed.title == "Заминка")
+    plan.warmupMeters = nil
+    plan.cooldownMeters = 500
+    progress = IntervalPlan.Progress()
+    let mixed = progress.update(plan, elapsed: 490, meters: 1550, points: track)
+    precondition(mixed.byDistance && mixed.remaining == 470)
+    plan.warmupMeters = 0
+    plan.cooldownMeters = 0
+    progress = IntervalPlan.Progress()
+    precondition(progress.update(plan, elapsed: 0, meters: 0, points: []).index == 1)
+    precondition(progress.update(plan, elapsed: 180, meters: 900, points: []).target == 0)
+    print("PASS: mixed time/distance intervals, interpolation, checkpoint, correction and skipped stages")
 }

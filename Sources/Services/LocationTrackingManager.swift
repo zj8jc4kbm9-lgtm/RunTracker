@@ -51,6 +51,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     }
     private var workoutID = UUID()
     @Published private(set) var activePlan = IntervalPlan()
+    @Published private(set) var intervalStage: IntervalPlan.Stage?
+    private var intervalProgress = IntervalPlan.Progress()
     private var lastStage = -1
     private var warnedStage = -1
     private var lastPacePrompt = -60.0
@@ -262,16 +264,24 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         return DistanceFilter.livePace(points, since: start, now: Date())
     }
 
+    @discardableResult
+    private func refreshStage() -> IntervalPlan.Stage {
+        let stage = intervalProgress.update(activePlan, elapsed: elapsedSeconds, meters: distanceMeters, points: points)
+        if stage != intervalStage { intervalStage = stage }
+        return stage
+    }
+
     private func updateCoach() {
         if activePlan.enabled {
-            let stage = activePlan.stage(at: elapsedSeconds)
+            let stage = refreshStage()
             if stage.index != lastStage {
                 lastStage = stage.index
                 voice.interval(stage)
-            } else if stage.remaining == 10, stage.duration >= 20, warnedStage != stage.index {
+            } else if !stage.byDistance, stage.remaining == 10, stage.target >= 20, warnedStage != stage.index {
                 warnedStage = stage.index
-                let next = activePlan.stage(at: elapsedSeconds + 10)
-                if next.duration > 0 { voice.interval(next, warning: true) }
+                var preview = intervalProgress
+                let next = preview.update(activePlan, elapsed: elapsedSeconds + 10, meters: distanceMeters, points: points)
+                if next.target > 0 { voice.interval(next, warning: true) }
             }
             return
         }
@@ -327,6 +337,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         trailingGapMeters = nil
         workoutID = UUID()
         activePlan = coachWorkout?.intervals ?? IntervalPlan.load()
+        intervalProgress = IntervalPlan.Progress()
+        intervalStage = nil
         lastStage = -1
         warnedStage = -1
         lastPacePrompt = -60
@@ -341,6 +353,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         isPaused = false
         isRecoveredSession = false
         configureFuelReminders()
+        if activePlan.enabled { refreshStage() }
         voice.event("Тренировка началась.")
 
         locationManager.allowsBackgroundLocationUpdates = true
@@ -369,6 +382,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         }
         coachWorkout = snapshot.coachWorkout
         activePlan = snapshot.intervalPlan ?? IntervalPlan.load()
+        intervalProgress = snapshot.intervalProgress ?? IntervalPlan.Progress()
         targetDistance = snapshot.targetDistance
         lastStage = -1
         warnedStage = -1
@@ -380,6 +394,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         distanceMeters = snapshot.distanceMeters
         announcedUnit = Int(distanceMeters / RunUnits.current.meters)
         points = snapshot.points
+        if activePlan.enabled { refreshStage() }
         trailingGapMeters = snapshot.trailingGapMeters
         plannedPath = snapshot.plannedPath ?? []
         activeSegmentStartedAt = nil
@@ -401,6 +416,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             plannedPath: plannedPath.isEmpty ? nil : plannedPath,
             targetDistance: targetDistance,
             intervalPlan: activePlan,
+            intervalProgress: activePlan.enabled ? intervalProgress : nil,
             coachWorkout: coachWorkout
         )
 
@@ -620,6 +636,11 @@ extension LocationTrackingManager: CLLocationManagerDelegate {
                     self.distanceMeters = max(0, self.distanceMeters + replacement - prior)
                     self.points[index].distanceFromPreviousMeters = replacement
                     self.points[index].source = .steps
+                }
+                if self.activePlan.enabled {
+                    self.intervalProgress.invalidateDistance()
+                    if self.isPaused { self.refreshStage() }
+                    else { self.updateCoach() }
                 }
                 let reached = Int(self.distanceMeters / RunUnits.current.meters)
                 if reached > self.announcedUnit && !self.isPaused {

@@ -348,7 +348,7 @@ struct ContentView: View {
             } label: {
                 RunOption(title: "Кроссовки", icon: "shoe.2", value: selectedShoe?.name ?? (shoes.isEmpty ? "Добавить пару" : "Без пары"))
             }
-            IntervalCoach(plan: displayedPlan, elapsed: 0, tracking: false, compact: true)
+            IntervalCoach(plan: displayedPlan, stage: nil, compact: true)
             Button { showQuickPace = true } label: {
                 RunOption(title: "Целевой темп", icon: "speedometer",
                           value: intervals ? "Выкл. на интервалах" : (targetPace > 0 ? Self.paceString(Double(targetPace)) + " /км" : "Настроить"))
@@ -380,7 +380,7 @@ struct ContentView: View {
                     }
                     if tracker.isTracking {
                         if !tracker.activePlan.enabled { paceCoach }
-                        IntervalCoach(plan: displayedPlan, elapsed: tracker.elapsedSeconds, tracking: true)
+                        IntervalCoach(plan: displayedPlan, stage: tracker.intervalStage)
                     }
                     HeartRatePanel(monitor: heartMonitor)
                     NavigationLink {
@@ -413,15 +413,14 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 8) {
                         RunDashboard(tracker: tracker, target: tracker.isTracking ? tracker.targetDistance : selectedTarget)
-                        if tracker.isTracking && tracker.activePlan.enabled {
-                            let stage = tracker.activePlan.stage(at: tracker.elapsedSeconds)
+                        if tracker.isTracking && tracker.activePlan.enabled, let stage = tracker.intervalStage {
                             HStack {
                                 Label(stage.title, systemImage: "timer")
                                     .id(stage.index)
                                     .transition(reduceMotion ? .identity : .push(from: .bottom))
                                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: stage.index)
                                 Spacer()
-                                Text(Self.timeString(Double(stage.remaining))).monospacedDigit()
+                                Text(stage.remainingText).monospacedDigit()
                                     .contentTransition(.numericText(countsDown: true))
                                     .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: stage.remaining)
                             }.font(.headline)

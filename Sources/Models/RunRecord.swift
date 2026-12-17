@@ -338,10 +338,12 @@ struct ActiveRunSnapshot: Codable {
     var plannedPath: [PlannedRouteCoordinate]? = nil
     var targetDistance: Double? = nil
     var intervalPlan: IntervalPlan? = nil
+    var intervalProgress: IntervalPlan.Progress? = nil
     var coachWorkout: CoachWorkout? = nil
 
     var isRestorable: Bool {
         guard (0...10_000_000).contains(targetDistance ?? 0),
+              (0...max(0, elapsedSeconds)).contains(intervalProgress?.warmupEnd ?? 0),
               intervalPlan?.isValid != false, coachWorkout?.intervals.isValid != false,
               (0...10_000).contains(coachWorkout?.kilometers ?? 0),
               (plannedPath ?? []).allSatisfy({ CLLocationCoordinate2DIsValid($0.coordinate) }) else { return false }
