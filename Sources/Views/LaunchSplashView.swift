@@ -5,25 +5,28 @@ struct LaunchSplashView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @State private var entered = false
+    @State private var letter: CGFloat = 0
     @State private var progress: CGFloat = 0
     @State private var leaving = false
+    @AppStorage("launchVibration") private var launchVibration = true
     @State private var haptics: LaunchHaptics?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            Image("RunTrackerMark")
-                .resizable()
-                .scaledToFit()
-                .overlay {
-                    if !reduceMotion {
-                        TrailLight(progress: progress)
-                    }
+            Group {
+                if reduceMotion {
+                    Image("RunTrackerMark").resizable().scaledToFit()
+                } else {
+                    SummitMark(letter: letter, progress: progress)
+                        .scaleEffect(1 + (1 - letter) * 0.85)
+                        .offset(y: (1 - letter) * 52)
+                        .opacity(entered ? 1 : 0)
                 }
-                .frame(maxWidth: 450)
-                .scaleEffect(reduceMotion ? 1 : (entered ? 1.04 : 0.88))
-                .blur(radius: entered || reduceMotion ? 0 : 7)
-                .opacity(entered || reduceMotion ? 1 : 0)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: 450)
+
         }
         .opacity(leaving ? 0 : 1)
         .accessibilityElement(children: .ignore)
@@ -37,14 +40,16 @@ struct LaunchSplashView: View {
                 if reduceMotion {
                     try await Task.sleep(for: .milliseconds(300))
                 } else {
-                    let feedback = LaunchHaptics()
+                    let feedback = launchVibration ? LaunchHaptics() : nil
                     haptics = feedback
-                    feedback.prepare()
-                    withAnimation(.timingCurve(0.18, 0.72, 0.25, 1, duration: 0.75)) { entered = true }
-                    try await Task.sleep(for: .milliseconds(300))
-                    feedback.play()
-                    withAnimation(.timingCurve(0.26, 0.12, 0.44, 1, duration: 1.24)) { progress = 1 }
-                    try await Task.sleep(for: .milliseconds(1390))
+                    feedback?.prepare()
+                    withAnimation(.easeOut(duration: 0.36)) { entered = true }
+                    try await Task.sleep(for: .milliseconds(340))
+                    withAnimation(.timingCurve(0.2, 0.74, 0.22, 1, duration: 0.7)) { letter = 1 }
+                    try await Task.sleep(for: .milliseconds(530))
+                    feedback?.play()
+                    withAnimation(.timingCurve(0.2, 0.06, 0.28, 1, duration: 1.02)) { progress = 1 }
+                    try await Task.sleep(for: .milliseconds(1210))
                 }
                 let fade = reduceMotion ? 180 : 380
                 withAnimation(.easeInOut(duration: Double(fade) / 1000)) { leaving = true }
@@ -55,15 +60,15 @@ struct LaunchSplashView: View {
     }
 }
 
-private struct TrailLight: View, Animatable {
+private struct SummitMark: View, Animatable {
+    var letter: CGFloat
     var progress: CGFloat
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(letter, progress) }
+        set { letter = newValue.first; progress = newValue.second }
     }
 
-    // Centreline in the original 1024 px artwork. The path only positions
-    // the light, so the trail and mountain remain the actual source image.
+    // The light and the reveal follow the same curve in artwork coordinates.
     private static let route = Path { path in
         path.move(to: CGPoint(x: 363, y: 653))
         path.addCurve(to: CGPoint(x: 485, y: 537),
@@ -84,6 +89,12 @@ private struct TrailLight: View, Animatable {
         GeometryReader { proxy in
             let scale = min(proxy.size.width, proxy.size.height) / 1024
             let point = Self.route.trimmedPath(from: 0, to: max(0.0001, progress)).currentPoint ?? .zero
+            Image("RunTrackerMark")
+                .resizable()
+                .scaledToFit()
+                .colorEffect(ShaderLibrary.summitReveal(
+                    .float(Float(proxy.size.width)), .float(Float(letter)),
+                    .float(Float(point.y)), .float(Float(progress))))
             let size = (24 - 14 * progress) * scale
             ZStack {
                 Circle().fill(Color.runAccent.opacity(0.85))

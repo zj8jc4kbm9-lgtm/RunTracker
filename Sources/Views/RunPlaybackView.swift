@@ -266,9 +266,9 @@ struct RunPlaybackView: View {
                 }
             }
             HStack(spacing: 14) {
-                metric("Дистанция", String(format: "%.2f", (phase == .finished ? run.distanceMeters : distance) / 1000), unit: "км")
+                metric("Дистанция", String(format: "%.2f", (phase == .finished ? run.distanceMeters : distance) / RunUnits.current.meters), unit: RunUnits.current.label)
                 metric("Время", ContentView.timeString(phase == .finished ? run.duration : elapsed), unit: nil)
-                metric(phase == .finished ? "Средний темп" : "Темп", ContentView.paceString(phase == .finished ? run.averagePaceSecondsPerKilometer : pace), unit: "мин/км")
+                metric(phase == .finished ? "Средний темп" : "Темп", ContentView.paceString(RunUnits.current.pace(phase == .finished ? run.averagePaceSecondsPerKilometer : pace)), unit: "мин/" + RunUnits.current.label)
             }
             GeometryReader { bar in
                 Capsule().fill(.white.opacity(0.16))

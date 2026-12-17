@@ -24,6 +24,13 @@ private struct RunTimer: View {
 }
 
 @main
+struct TrackerWidgets: WidgetBundle {
+    var body: some Widget {
+        WeeklyWidget()
+        RunWidget()
+    }
+}
+
 struct RunWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RunActivityAttributes.self) { context in
@@ -32,18 +39,18 @@ struct RunWidget: Widget {
                 VStack(alignment: .leading) {
                     Label(context.state.runningSince == nil ? "Пауза" : "Бег", systemImage: "figure.run")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(String(format: "%.2f км", context.state.distanceMeters / 1000))
+                    Text(context.state.units.distance(context.state.distanceMeters))
                         .font(.title.bold()).monospacedDigit()
                 }
                 Spacer()
                 VStack(alignment: .trailing) {
                     RunTimer(state: context.state).font(.title3.bold())
-                    Text("\(pace(context.state.currentPace)) мин/км").font(.caption)
+                    Text("\(pace(context.state.units.pace(context.state.currentPace))) мин/\(context.state.units.label)").font(.caption)
                 }
             }
             HStack {
                 if let remaining = context.state.remainingMeters {
-                    Text(String(format: "Осталось %.2f км", remaining / 1000)).font(.caption)
+                    Text("Осталось " + context.state.units.distance(remaining)).font(.caption)
                 }
                 Spacer()
                 Button(intent: ToggleRunPauseIntent()) {
@@ -61,7 +68,7 @@ struct RunWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading) {
                         Text("Дистанция").font(.caption2)
-                        Text(String(format: "%.2f км", context.state.distanceMeters / 1000)).bold()
+                        Text(context.state.units.distance(context.state.distanceMeters)).bold()
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -72,9 +79,9 @@ struct RunWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
-                        Text("\(pace(context.state.currentPace)) мин/км").font(.caption)
+                        Text("\(pace(context.state.units.pace(context.state.currentPace))) мин/\(context.state.units.label)").font(.caption)
                         if let remaining = context.state.remainingMeters {
-                            Text(String(format: "Ост. %.1f км", remaining / 1000)).font(.caption2)
+                            Text("Ост. " + context.state.units.distance(remaining)).font(.caption2)
                         }
                         Spacer()
                         Button(intent: ToggleRunPauseIntent()) {
@@ -86,7 +93,7 @@ struct RunWidget: Widget {
             } compactLeading: {
                 Image(systemName: "figure.run").foregroundStyle(Color(red: 0.77, green: 0.97, blue: 0.23))
             } compactTrailing: {
-                Text(String(format: "%.1f км", context.state.distanceMeters / 1000)).monospacedDigit()
+                Text(context.state.units.distance(context.state.distanceMeters)).monospacedDigit()
             } minimal: {
                 Image(systemName: "figure.run")
             }

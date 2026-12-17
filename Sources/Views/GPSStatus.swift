@@ -11,15 +11,18 @@ struct GPSStatus: View {
         if preview.authorizationStatus == .denied || preview.authorizationStatus == .restricted {
             return ("Геопозиция выключена", .red)
         }
+        if preview.reducedAccuracy { return ("Точная геопозиция выключена", .orange) }
         if tracker.signalLost { return ("Нет надёжного сигнала GPS", .orange) }
         let fix = tracker.isTracking ? tracker.lastFix : preview.lastFix
+        let maxAge = tracker.isTracking ? DistanceFilter.gapSeconds : DistanceFilter.readyAge
         guard let fix, fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0,
-              (-2...DistanceFilter.gapSeconds).contains(Date().timeIntervalSince(fix.timestamp)) else {
+              (-2...maxAge).contains(Date().timeIntervalSince(fix.timestamp)) else {
             return ("Поиск GPS…", .orange)
         }
         let meters = Int(ceil(min(9999, fix.horizontalAccuracy)))
         if fix.horizontalAccuracy > DistanceFilter.maxAccuracy { return ("GPS слабый · ±\(meters) м", .orange) }
         if meters > 10 { return ("GPS средний · ±\(meters) м", .orange) }
+        if !tracker.isTracking && !preview.readyForStart { return ("Проверяем стабильность GPS…", .orange) }
         return ("GPS готов · ±\(meters) м", .green)
     }
 
@@ -31,7 +34,9 @@ struct GPSStatus: View {
                     Circle().fill(status.1).frame(width: 8, height: 8)
                     Text(status.0).font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
-                if !tracker.isTracking {
+                if preview.reducedAccuracy && (preview.authorizationStatus == .authorizedAlways || preview.authorizationStatus == .authorizedWhenInUse) {
+                    Text("В настройках iPhone открой RunTracker → Геопозиция и включи «Точная геопозиция».")
+                } else if !tracker.isTracking {
                     if preview.authorizationStatus == .denied || preview.authorizationStatus == .restricted {
                         Text("Проверь доступ к геопозиции в настройках iPhone.")
                     } else if status.1 == .orange {
@@ -57,7 +62,7 @@ struct GPSStatus: View {
 struct StepRecoverySetting: View {
     @ObservedObject var tracker: LocationTrackingManager
     @State private var confirmReset = false
-    @AppStorage("stepRecovery") private var enabled = false
+    @AppStorage("stepRecovery") private var enabled = CMPedometer.authorizationStatus() == .authorized
     @State private var motion = CMPedometer()
     @State private var unavailable = false
     var body: some View {
@@ -66,7 +71,7 @@ struct StepRecoverySetting: View {
                 Toggle("Шагомер и датчики движения", isOn: $enabled)
                     .font(.subheadline.weight(.semibold))
                 Text(unavailable ? "Разреши доступ к движению и фитнесу в настройках iPhone." :
-                    "При слабом GPS учитываем частоту шагов и движение iPhone. Пропуски дольше 12 секунд оцениваем по шагомеру.")
+                    "При слабом GPS учитываем частоту шагов и движение iPhone. При пропусках GPS сверяем шаги с темпом и профилем шага. Восстановленные метры отмечаем в истории.")
                     .font(.caption).foregroundStyle(.secondary)
                 if enabled || tracker.profile.count > 0 {
                     Divider().padding(.vertical, 3)

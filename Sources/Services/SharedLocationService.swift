@@ -5,28 +5,34 @@ import Combine
 @MainActor
 final class SharedLocationService: NSObject, ObservableObject {
     @Published private(set) var coordinate: CLLocationCoordinate2D?
+    @Published private(set) var reducedAccuracy = false
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
     @Published private(set) var lastFix: RoutePoint?
     @Published private(set) var lastUpdatedAt: Date?
     @Published var errorMessage: String?
 
+    private var recent: [RoutePoint] = []
+    var readyForStart: Bool { DistanceFilter.stableStart(recent, now: Date()) }
     private let manager = CLLocationManager()
     private var hasStarted = false
 
     override init() {
         authorizationStatus = .notDetermined
         super.init()
+        reducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
         authorizationStatus = manager.authorizationStatus
         manager.delegate = self
         manager.activityType = .fitness
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = kCLDistanceFilterNone
-        manager.pausesLocationUpdatesAutomatically = true
+        manager.pausesLocationUpdatesAutomatically = false
     }
 
     func start() {
         guard !hasStarted else { return }
+        recent.removeAll()
         hasStarted = true
+        reducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
         authorizationStatus = manager.authorizationStatus
 
         switch authorizationStatus {
@@ -47,6 +53,7 @@ final class SharedLocationService: NSObject, ObservableObject {
     }
 
     private func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
+        reducedAccuracy = manager.accuracyAuthorization == .reducedAccuracy
         authorizationStatus = status
         switch status {
         case .authorizedAlways, .authorizedWhenInUse:
@@ -86,10 +93,13 @@ extension SharedLocationService: CLLocationManagerDelegate {
         let longitude = location.coordinate.longitude
         let timestamp = location.timestamp
         Task { @MainActor [weak self] in
-            guard timestamp > (self?.lastFix?.timestamp ?? .distantPast) else { return }
-            self?.lastFix = fix
+            guard let self, self.hasStarted, timestamp <= Date().addingTimeInterval(2),
+                  timestamp > (self.lastFix?.timestamp ?? .distantPast) else { return }
+            self.recent.append(fix)
+            if self.recent.count > 3 { self.recent.removeFirst() }
+            self.lastFix = fix
             guard fix.horizontalAccuracy <= 100 else { return }
-            self?.updateCoordinate(
+            self.updateCoordinate(
                 latitude: latitude,
                 longitude: longitude,
                 timestamp: timestamp

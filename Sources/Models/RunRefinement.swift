@@ -38,7 +38,56 @@ enum RunRefinement {
                 start += 1
             }
         }
+        // An isolated lateral spike may survive the live filter even with
+        // good reported accuracy. Require a straight approach and exit.
+        var index = 2
+        while index + 2 < output.count {
+            if let corrected = isolatedSpike(output, at: index) {
+                let old = (output[index].distanceFromPreviousMeters ?? 0)
+                    + (output[index + 1].distanceFromPreviousMeters ?? 0)
+                output[index].distanceFromPreviousMeters = corrected.first
+                output[index + 1].distanceFromPreviousMeters = corrected.second
+                adjustment += corrected.first + corrected.second - old
+                index += 3
+            } else {
+                index += 1
+            }
+        }
         return Result(points: output, adjustment: adjustment)
+    }
+
+    private static func isolatedSpike(_ points: [RoutePoint], at i: Int) -> (first: Double, second: Double)? {
+        let a = points[i - 1], p = points[i], b = points[i + 1]
+        guard let left = a.speed, let mid = p.speed, let right = b.speed,
+              let d1 = p.distanceFromPreviousMeters, let d2 = b.distanceFromPreviousMeters else { return nil }
+        let first = (left + mid) * 0.5 * p.timestamp.timeIntervalSince(a.timestamp)
+        let second = (mid + right) * 0.5 * b.timestamp.timeIntervalSince(p.timestamp)
+        let predicted = first + second
+        guard d1 > first * 1.3, d2 > second * 1.3, d1 + d2 - predicted >= 3 else { return nil }
+        for j in (i - 2)...(i + 2) {
+            let fix = points[j]
+            guard fix.source == nil, (0...6).contains(fix.horizontalAccuracy),
+                  (0...0.5).contains(fix.speedAccuracy ?? 10), let speed = fix.speed,
+                  (1...6.5).contains(speed), abs(speed - mid) <= 0.6 else { return nil }
+            if j > i - 2 {
+                guard (0.5...2).contains(fix.timestamp.timeIntervalSince(points[j - 1].timestamp)),
+                      (fix.distanceFromPreviousMeters ?? 0) > 0 else { return nil }
+            }
+        }
+        let east = 111320 * cos(a.latitude * .pi / 180)
+        let x = (b.longitude - a.longitude) * east, y = (b.latitude - a.latitude) * 111132
+        let span = hypot(x, y)
+        guard span > 3, abs(span - predicted) <= 0.12 * predicted else { return nil }
+        func project(_ fix: RoutePoint) -> (along: Double, side: Double) {
+            let dx = (fix.longitude - a.longitude) * east
+            let dy = (fix.latitude - a.latitude) * 111132
+            return ((dx * x + dy * y) / span, abs(dx * y - dy * x) / span)
+        }
+        let entry = project(points[i - 2]), exit = project(points[i + 2]), peak = project(p)
+        guard entry.along < -0.5, exit.along > span + 0.5,
+              entry.side < 1, exit.side < 1, peak.side >= 3,
+              abs(peak.along - first) <= 1.5 else { return nil }
+        return (first, second)
     }
 
     private static func correction(_ section: ArraySlice<RoutePoint>) -> Double? {
@@ -72,8 +121,10 @@ enum RunRefinement {
             meanAccuracy += p.horizontalAccuracy
             path += p.distanceFromPreviousMeters ?? 0
             let dt = p.timestamp.timeIntervalSince(previous.timestamp)
-            if let speed = p.speed, (0.6...7).contains(speed), (p.speedAccuracy ?? 10) <= 0.8 {
-                integrated += speed * dt
+            if let speed = p.speed, let prior = previous.speed,
+               (0.6...7).contains(speed), (0.6...7).contains(prior),
+               (p.speedAccuracy ?? 10) <= 0.8, (previous.speedAccuracy ?? 10) <= 0.8 {
+                integrated += (prior + speed) * 0.5 * dt
                 timeWithSpeed += dt
                 drift += (p.speedAccuracy ?? 0) * dt
             }

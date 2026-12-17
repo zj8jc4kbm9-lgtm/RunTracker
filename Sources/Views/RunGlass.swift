@@ -2,18 +2,48 @@ import SwiftUI
 import Pow
 
 extension View {
-    @ViewBuilder func runGlassCircle() -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: .circle)
+    func runGlassCircle() -> some View { modifier(RunCircleStyle()) }
+    func runPanelSurface(radius: CGFloat = 0) -> some View { modifier(RunSurface(radius: radius)) }
+}
+
+private struct RunSurface: ViewModifier {
+    let radius: CGFloat
+    init(radius: CGFloat) { self.radius = radius }
+    @AppStorage("runGlassEnabled") private var enabled = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if enabled && !reduceTransparency {
+            content.background(.regularMaterial, in: shape)
         } else {
-            self.background(.regularMaterial, in: Circle())
+            content.background(Color(uiColor: .systemBackground), in: shape)
+        }
+    }
+}
+
+private struct RunCircleStyle: ViewModifier {
+    @AppStorage("runGlassEnabled") private var enabled = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if !enabled || reduceTransparency {
+            content.background(Color(uiColor: .systemBackground), in: Circle())
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        } else if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content.background(.regularMaterial, in: Circle())
         }
     }
 }
 struct RunGlassButton: ViewModifier {
     var prominent = false
+    @AppStorage("runGlassEnabled") private var enabled = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    init(prominent: Bool = false) { self.prominent = prominent }
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), enabled, !reduceTransparency {
             if prominent { content.buttonStyle(.glassProminent) }
             else { content.buttonStyle(.glass) }
         } else {
@@ -44,15 +74,15 @@ struct RunFinishPresentation: View {
                     .background(Color.black, in: RoundedRectangle(cornerRadius: 28))
                 VStack(spacing: 7) {
                     Text("РАССТОЯНИЕ").font(.caption.weight(.bold)).tracking(3).foregroundStyle(.secondary)
-                    Text(String(format: "%.2f", run.distanceKilometers * Double(progress)))
+                    Text(String(format: "%.2f", run.distanceMeters / RunUnits.current.meters * Double(progress)))
                         .font(.system(size: 68, weight: .heavy, design: .rounded)).monospacedDigit()
                         .contentTransition(.numericText())
-                    Text("км").font(.headline).foregroundStyle(.secondary)
+                    Text(RunUnits.current.label).font(.headline).foregroundStyle(.secondary)
                 }
                 if reveal {
                     HStack(spacing: 20) {
                         result("Время", ContentView.timeString(run.duration))
-                        result("Темп", ContentView.paceString(run.averagePaceSecondsPerKilometer) + " /км")
+                        result("Темп", ContentView.paceString(RunUnits.current.pace(run.averagePaceSecondsPerKilometer)) + " /" + RunUnits.current.label)
                     }.transition(.movingParts.blur)
                 }
                 RunStoryView(run: run, history: history)

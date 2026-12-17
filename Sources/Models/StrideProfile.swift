@@ -80,12 +80,48 @@ struct StrideProfile: Codable, Sendable {
         return spread < median * 0.16 ? median : nil
     }
 
-    func gapEstimate(steps: Int, sensorMeters: Double?, seconds: Double) -> Double? {
-        guard seconds > DistanceFilter.gapSeconds else { return nil }
+    // A bend can make the distance between two fixes shorter than the path.
+    // Replace the chord only when independent motion evidence agrees.
+    func shortCorrection(from: RoutePoint, to: RoutePoint, steps: Int, sensorMeters: Double?) -> Double? {
+        let dt = to.timestamp.timeIntervalSince(from.timestamp)
+        guard (DistanceFilter.edgeSeconds...DistanceFilter.gapSeconds).contains(dt),
+              to.source == nil || to.source == .missing,
+              let original = to.distanceFromPreviousMeters,
+              let sensor = DistanceFilter.stepEstimate(steps: steps, sensorMeters: sensorMeters,
+                                                       stride: nil, seconds: dt),
+              steps >= 8, (1.1...4.1).contains(Double(steps) / dt),
+              sensor / dt <= 6.5 else { return nil }
+        let stride = length(cadence: Double(steps) / dt, speedHint: sensor / dt)
+        let calibrated = stride.map { $0 * Double(steps) }
+        let agreesWithProfile = calibrated.map { abs($0 - sensor) <= sensor * 0.12 } ?? false
+        let reliableSpeeds = (from.speedAccuracy ?? 10) <= 0.6 && (to.speedAccuracy ?? 10) <= 0.6
+        if reliableSpeeds, let a = from.speed, let b = to.speed {
+            guard min(a, b) >= 0.8, abs(a - b) <= 1.2,
+                  abs((a + b) * dt / 2 - sensor) <= sensor * 0.18 else { return nil }
+        } else if !agreesWithProfile { return nil }
+        let estimate = agreesWithProfile ? (calibrated ?? sensor) : sensor
+        guard estimate / dt <= 6.5,
+              estimate - original >= max(3, original * 0.12),
+              original > 0 || agreesWithProfile else { return nil }
+        return estimate
+    }
+
+    func gapEstimate(steps: Int, sensorMeters: Double?, seconds: Double, edge: Bool = false) -> Double? {
+        let short = seconds <= DistanceFilter.gapSeconds
+        if short {
+            guard edge, seconds >= DistanceFilter.startSeconds, steps >= 8,
+                  (1.1...4.1).contains(Double(steps) / seconds) else { return nil }
+        }
         let sensor = DistanceFilter.stepEstimate(steps: steps, sensorMeters: sensorMeters,
                                                  stride: nil, seconds: seconds)
+        if short, let sensor, sensor / seconds > 6.5 { return nil }
         let hint = sensor.map { $0 / seconds }
         let stride = length(cadence: Double(steps) / seconds, speedHint: hint)
+        // Below six seconds a single step changes the estimate considerably.
+        // Require the phone and the learned gait to agree before counting it.
+        if seconds < DistanceFilter.edgeSeconds {
+            guard let sensor, let stride, abs(sensor - stride * Double(steps)) <= sensor * 0.12 else { return nil }
+        }
         if let stride, let calibrated = DistanceFilter.stepEstimate(steps: steps, sensorMeters: nil,
                                                                     stride: stride, seconds: seconds) {
             if let sensor, abs(sensor - calibrated) > 0.25 * sensor { return sensor }

@@ -3,97 +3,116 @@ import SwiftUI
 struct RunDashboard: View {
     @ObservedObject var tracker: LocationTrackingManager
     let target: Double?
+    var body: some View {
+        RunReadings(meters: tracker.isTracking ? tracker.distanceMeters : 0,
+                    seconds: tracker.isTracking ? tracker.elapsedSeconds : 0,
+                    current: tracker.isTracking ? tracker.currentPaceSecondsPerKilometer() : nil,
+                    target: target, tracking: tracker.isTracking)
+    }
+}
+
+struct RunReadings: View {
+    let meters: Double
+    let seconds: Double
+    let current: Double?
+    let target: Double?
+    let tracking: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-
-    private var meters: Double { tracker.isTracking ? tracker.distanceMeters : 0 }
-    private var seconds: Double { tracker.isTracking ? tracker.elapsedSeconds : 0 }
-    private var status: String {
-        if tracker.isFinishing { return "Сохранение" }
-        if tracker.isPaused { return "Пауза" }
-        return tracker.isTracking ? "На дистанции" : "До старта"
+    @AppStorage("runMiles") private var miles = false
+    @AppStorage("dashboardMetric") private var metric = 0
+    @State private var temporary: Int?
+    private var units: RunUnits { RunUnits(miles: miles) }
+    private var choice: Int { temporary ?? metric }
+    private var value: String {
+        if choice == 2 {
+            guard let current, current > 0 else { return "—" }
+            return String(format: "%.1f", 3600 / current * 1000 / units.meters)
+        }
+        let average = meters >= 10 ? seconds * 1000 / meters : nil
+        return ContentView.paceString(units.pace(choice == 1 ? average : current))
+    }
+    private var title: String {
+        if choice == 2 { return units.label + "/ч" }
+        return (choice == 1 ? "Сред. /" : "Темп /") + units.label
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Image(systemName: tracker.isPaused ? "pause.fill" : "figure.run")
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(tracker.isTracking ? Color.runAccent : .white)
-                    Text(status).contentTransition(.opacity)
-                    Spacer()
-                    if let target, target > 0 {
-                        Text(String(format: "Цель %.2f км", target / 1000))
-                            .foregroundStyle(.white.opacity(0.8))
-                    }
+        VStack(spacing: 8) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                reading(units.label, String(format: "%.2f", meters / units.meters), size: 33)
+                reading("Время", ContentView.timeString(seconds), size: 26)
+                Button { temporary = (choice + 1) % 3 } label: {
+                    reading(title, value, size: 26, toggle: true)
+                        .contentShape(Rectangle())
                 }
-                .font(.subheadline.weight(.semibold))
-                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: status)
-
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .lastTextBaseline, spacing: 12))
-                layout {
-                    HStack(alignment: .lastTextBaseline, spacing: 5) {
-                        number(String(format: "%.2f", meters / 1000), size: 52)
-                        Text("км").font(.headline).foregroundStyle(.white.opacity(0.7))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    number(ContentView.timeString(seconds), size: 30)
-                        .accessibilityLabel("Время " + ContentView.timeString(seconds))
-                }
-
-                let split = Int(meters / 1000)
-                let progress = (meters / 1000) - Double(split)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.19))
-                        Capsule().fill(Color.runAccent)
-                            .frame(width: geo.size.width * CGFloat(progress))
-                            .animation(reduceMotion ? nil : .linear(duration: 0.4), value: progress)
-                            .id(split)
-                        HStack(spacing: 0) {
-                            ForEach(0..<10, id: \.self) { i in
-                                Spacer()
-                                if i < 9 { Rectangle().fill(Color.runPanel).frame(width: 2) }
-                            }
-                        }
-                    }
-                }.frame(height: 6).accessibilityHidden(true)
-                HStack {
-                    Text("Километр \(split + 1)")
-                    Spacer()
-                    Text("\(Int(progress * 1000)) / 1000 м")
-                }.font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.white.opacity(0.78))
+                .buttonStyle(.plain)
+                .accessibilityLabel(choice == 2 ? "Скорость" : (choice == 1 ? "Средний темп" : "Текущий темп"))
+                .accessibilityValue(value)
+                .accessibilityHint("Переключить темп и скорость")
             }
-            .padding(18).foregroundStyle(.white)
-            .background(LinearGradient(colors: [Color(white: 0.17), Color.runPanel], startPoint: .topLeading, endPoint: .bottomTrailing))
-            let paceLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-            paceLayout {
-                pace("Текущий темп", tracker.currentPaceSecondsPerKilometer())
-                Divider()
-                pace("Средний темп", meters >= 10 ? seconds * 1000 / meters : nil)
-            }.fixedSize(horizontal: false, vertical: true).padding(14)
+            if let target, target > 0 {
+                VStack(spacing: 6) {
+                    if tracking {
+                        ProgressView(value: min(1, max(0, meters / target)))
+                            .tint(Color.runAccent)
+                    }
+                    Text(meters >= target ? "Цель достигнута" :
+                         (tracking ? "Осталось " : "Цель ") + units.distance(target - meters))
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                }
+            }
         }
-        .background(Color(white: 0.96))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.black.opacity(0.06)))
+        .onChange(of: metric) { _, _ in temporary = nil }
+        .padding(.horizontal, 12).padding(.vertical, 12)
+        .foregroundStyle(.white)
+        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func number(_ text: String, size: CGFloat) -> some View {
-        Text(text).font(.system(size: size, weight: .bold, design: .rounded))
-            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.52)
-            .contentTransition(.numericText())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: text)
-    }
-
-    private func pace(_ title: String, _ value: Double?) -> some View {
+    private func reading(_ title: String, _ text: String, size: CGFloat, toggle: Bool = false) -> some View {
         VStack(spacing: 4) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            HStack(alignment: .lastTextBaseline, spacing: 4) {
-                number(ContentView.paceString(value), size: 25)
-                Text("/км").font(.caption).foregroundStyle(.secondary)
+            Text(text).font(.system(size: size, weight: .bold, design: .rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.52)
+                .frame(height: 38, alignment: .center)
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: text)
+            HStack(spacing: 3) {
+                Text(title)
+                if toggle { Image(systemName: "arrow.left.arrow.right").font(.caption2) }
             }
-        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+            .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct DemoWorkout: View {
+    @State private var started = Date()
+    @State private var offset = 0.0
+    @State private var paused = false
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = min(1500, offset + (paused ? 0 : max(0, context.date.timeIntervalSince(started)) * 20))
+            let distance = elapsed * 5000 / 1500
+            VStack(spacing: 20) {
+                Label("Демо · без записи GPS", systemImage: "play.circle").font(.headline)
+                RunReadings(meters: distance, seconds: elapsed, current: 300, target: 5000, tracking: true)
+                Text("Пример на 5 км с ускорением в 20 раз. Нажми на темп, чтобы сменить показатель.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    if elapsed < 1500 {
+                        Button(paused ? "Продолжить" : "Пауза") {
+                            offset = elapsed
+                            started = Date()
+                            paused.toggle()
+                        }.buttonStyle(.borderedProminent)
+                    }
+                    Button("Сначала") { offset = 0; started = Date(); paused = false }.buttonStyle(.bordered)
+                }
+                Text("Пробежка не попадёт в историю и статистику.").font(.footnote)
+            }.padding().multilineTextAlignment(.center)
+        }.navigationTitle("Демонстрация").navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -37,6 +37,18 @@ extension Array where Element == RoutePoint {
 struct DistanceFilter {
     static let maxAccuracy = 25.0
     static let gapSeconds = 12.0
+    // At the start and end there is no GPS segment to double count.
+    static let edgeSeconds = 6.0
+    static let startSeconds = 4.0
+
+    static func covers(from: Date, to: Date, sampleStart: Date, sampleEnd: Date) -> Bool {
+        let duration = to.timeIntervalSince(from)
+        guard duration > 0, sampleEnd > sampleStart else { return false }
+        let tolerance = min(1.5, duration * 0.08)
+        return abs(sampleStart.timeIntervalSince(from)) <= tolerance &&
+            abs(sampleEnd.timeIntervalSince(to)) <= tolerance
+    }
+    static let readyAge = 4.0
     private var candidate: RoutePoint?
     private var last: RoutePoint?
     private var lastSeen: Date?
@@ -46,6 +58,44 @@ struct DistanceFilter {
     static func usable(_ point: RoutePoint) -> Bool {
         CLLocationCoordinate2DIsValid(point.coordinate) &&
             (0...maxAccuracy).contains(point.horizontalAccuracy)
+    }
+
+    // Readiness is an indicator, never a gate on the start button.
+    static func stableStart(_ fixes: [RoutePoint], now: Date) -> Bool {
+        guard fixes.count == 3, let first = fixes.first, let last = fixes.last,
+              last.timestamp.timeIntervalSince(first.timestamp) >= 1.5,
+              (-2...readyAge).contains(now.timeIntervalSince(last.timestamp)),
+              fixes.allSatisfy({ usable($0) && $0.horizontalAccuracy <= 10 }) else { return false }
+        for (a, b) in zip(fixes, fixes.dropFirst()) {
+            let dt = b.timestamp.timeIntervalSince(a.timestamp)
+            guard dt > 0, dt <= readyAge else { return false }
+            let speed = (b.speedAccuracy ?? 10) <= 1 ? min(8, b.speed ?? 0) : 3
+            let drift = CLLocation(latitude: a.latitude, longitude: a.longitude)
+                .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+            guard drift <= max(5, 0.8 * max(a.horizontalAccuracy, b.horizontalAccuracy)) + speed * dt else { return false }
+        }
+        return true
+    }
+
+    // Use a shorter window on clean GPS, and never reach across a pause or outage.
+    static func livePace(_ points: [RoutePoint], since start: Date, now: Date) -> Double? {
+        guard let last = points.last, last.timestamp >= start,
+              (-2...readyAge).contains(now.timeIntervalSince(last.timestamp)) else { return nil }
+        var distance = 0.0, seconds = 0.0
+        var clean = true
+        for i in points.indices.dropFirst().reversed() {
+            let a = points[i - 1], b = points[i]
+            let dt = b.timestamp.timeIntervalSince(a.timestamp)
+            guard a.timestamp >= start, b.source == nil, dt > 0, dt <= 6,
+                  let meters = b.distanceFromPreviousMeters else { break }
+            clean = clean && max(a.horizontalAccuracy, b.horizontalAccuracy) <= 10 && dt <= 3
+            seconds += dt
+            distance += meters
+            if (seconds >= (clean ? 10 : 20) && distance >= 15) || seconds >= 30 { break }
+        }
+        guard seconds >= 5, distance >= 15 else { return nil }
+        let pace = 1000 * seconds / distance
+        return (120...1800).contains(pace) ? pace : nil
     }
 
     private func separation(_ a: RoutePoint, _ b: RoutePoint) -> Double {
@@ -124,6 +174,21 @@ struct DistanceFilter {
         let stillDevice = motion.stationary(at: point.timestamp)
         let stopped = (speedReliable && (point.speed ?? 10) < 0.45) ||
             (stillDevice && (!speedReliable || (point.speed ?? 10) < 0.9))
+        // A reliable stop can be the endpoint of a real deceleration.
+        // Count only a short, well-resolved approach consistent with both speeds.
+        if stopped, dt >= 1, dt <= 5, error <= 6, speedReliable,
+           let before = previous.speed, let after = point.speed,
+           (1...7).contains(before), after < 0.45,
+           (previous.speedAccuracy ?? 10) <= 0.5, (point.speedAccuracy ?? 10) <= 0.5,
+           meters >= max(2, error) {
+            let approach = (before + after) * dt / 2
+            if abs(meters - approach) <= max(0.75, approach * 0.25) {
+                last = point
+                candidate = nil
+                velocity = nil
+                return result(meters, nil)
+            }
+        }
         if stopped && dt <= Self.gapSeconds && meters <= max(10, error * 1.5) {
             candidate = nil
             velocity = nil
@@ -161,15 +226,17 @@ struct DistanceFilter {
     }
 
     // Restrict recovery to active time, even if the last fix predates a pause.
-    static func unrecordedStart(segment: Date, lastFix: Date?, end: Date) -> Date? {
+    static func unrecordedStart(segment: Date, lastFix: Date?, end: Date, withSteps: Bool = false) -> Date? {
         let start = max(segment, lastFix ?? segment)
-        return end.timeIntervalSince(start) > gapSeconds ? start : nil
+        let duration = end.timeIntervalSince(start)
+        let minimum = lastFix == nil ? startSeconds : edgeSeconds
+        return (duration > gapSeconds || (withSteps && duration >= minimum)) ? start : nil
     }
 
     // Prefer a stride measured over a continuous stretch of this run.
     static func stepEstimate(steps: Int, sensorMeters: Double?, stride: Double?,
                              seconds: Double) -> Double? {
-        guard seconds > gapSeconds, steps > 0, Double(steps) / seconds <= 4.5 else { return nil }
+        guard seconds >= startSeconds, seconds.isFinite, steps > 0, Double(steps) / seconds <= 4.5 else { return nil }
         guard let meters = stride.map({ $0 * Double(steps) }) ?? sensorMeters,
               meters.isFinite, (0.25...2.5).contains(meters / Double(steps)),
               meters / seconds <= 8 else { return nil }

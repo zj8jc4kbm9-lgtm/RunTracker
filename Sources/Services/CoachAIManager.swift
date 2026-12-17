@@ -81,6 +81,26 @@ final class CoachAIManager: ObservableObject {
         UserDefaults.standard.set(model, forKey: "coachOnlineModel")
     }
 
+    func analyze(facts: String, question: String) async throws -> String {
+        guard isReady, let key else { throw CoachAIError.modelNotInstalled }
+        guard !isGeneratingPlan && !isResponding else { throw CoachAIError.modelBusy }
+        isResponding = true
+        defer { isResponding = false }
+        let rules = """
+        Ты анализируешь беговые данные. Ответь по-русски в 2–4 коротких предложениях без разметки.
+        Используй только приведённые наблюдения. Не вычисляй новые числа. Не придумывай причины,
+        маршрут, погоду, пульс, усталость или состояние здоровья. Не составляй план тренировок.
+        Не делай вывод о физической форме по объёму или по двум забегам. Укажи, если данных мало.
+        """
+        let answer = try await OpenRouterClient.complete(key: key, model: selectedModel, messages: [
+            CoachOnlineMessage(role: "system", content: rules),
+            CoachOnlineMessage(role: "user", content: question + "\n" + facts)
+        ], stream: false, maxTokens: 700, timeoutInterval: 35)
+        let result = Self.cleanModelOutput(answer)
+        guard !result.isEmpty else { throw CoachAIError.invalidResponse }
+        return result
+    }
+
     func respond(to prompt: String, history: [CoachOnlineMessage],
                  onText: ((String) -> Void)? = nil) async throws -> String {
         guard isReady, let key else { throw CoachAIError.modelNotInstalled }

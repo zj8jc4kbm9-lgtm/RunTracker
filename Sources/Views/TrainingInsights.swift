@@ -3,7 +3,9 @@ import Charts
 import Pow
 
 struct TrainingInsights: View {
+    @AppStorage("launchVibration") private var vibration = true
     let runs: [RunRecord]
+    var calendarOnly = false
     @AppStorage("weeklyDistanceGoal") private var goal = 40.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showGoal = false
@@ -16,6 +18,9 @@ struct TrainingInsights: View {
         return runs.filter { $0.startedAt >= interval.start && $0.startedAt < interval.end && $0.startedAt <= now }
     }
     private var total: Double { weekRuns.reduce(0) { $0 + $1.distanceKilometers } }
+    @AppStorage("runMiles") private var miles = false
+    private var units: RunUnits { RunUnits(miles: miles) }
+    private func display(_ km: Double) -> String { WeeklyGoal.label(km * 1000 / units.meters) }
     private var ratio: Double { max(0, total / max(0.1, goal)) }
     private var fraction: Double { min(1, ratio) }
     private var progressPercent: Int { Int((ratio * 100).rounded(.down)) }
@@ -29,25 +34,26 @@ struct TrainingInsights: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            goalCard
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Календарь активности").font(.headline)
-                Text("Последние 12 недель").font(.caption).foregroundStyle(.secondary)
-                let values = daily
-                LazyHGrid(rows: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
-                    ForEach(days, id: \.self) { date in
-                        let km = values[date] ?? 0
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(km == 0 ? Color.secondary.opacity(0.12) : Color.runAccent.opacity(min(1, 0.35 + km / 25)))
-                            .frame(minWidth: 12, maxWidth: .infinity, minHeight: 15, maxHeight: 15)
-                            .accessibilityLabel(date.formatted(date: .abbreviated, time: .omitted) + String(format: ", %.1f км", km))
-                    }
-                }.frame(height: 130)
-                HStack { Text("Нет пробежек"); Spacer(); Text("Больше километров") }.font(.caption2).foregroundStyle(.secondary)
-            }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+            if !calendarOnly { goalCard } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Календарь активности").font(.headline)
+                    Text("Последние 12 недель").font(.caption).foregroundStyle(.secondary)
+                    let values = daily
+                    LazyHGrid(rows: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
+                        ForEach(days, id: \.self) { date in
+                            let km = values[date] ?? 0
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(km == 0 ? Color.secondary.opacity(0.12) : Color.runAccent.opacity(min(1, 0.35 + km / 25)))
+                                .frame(minWidth: 12, maxWidth: .infinity, minHeight: 15, maxHeight: 15)
+                                .accessibilityLabel(date.formatted(date: .abbreviated, time: .omitted) + ", " + units.distance(km * 1000))
+                        }
+                    }.frame(height: 130)
+                    HStack { Text("Нет пробежек"); Spacer(); Text("Больше километров") }.font(.caption2).foregroundStyle(.secondary)
+                }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
+            }
         }
         .onAppear { withAnimation(reduceMotion ? nil : .spring(response: 0.9, dampingFraction: 0.8)) { visible = true } }
-        .sensoryFeedback(.success, trigger: goal)
+        .sensoryFeedback(.success, trigger: goal) { _, _ in vibration }
         .sheet(isPresented: $showGoal) {
             WeeklyGoalEditor(goal: goal, total: total) { goal = $0 }
         }
@@ -73,7 +79,7 @@ struct TrainingInsights: View {
                         HStack(alignment: .firstTextBaseline, spacing: 5) { distance }
                         VStack(alignment: .leading, spacing: 2) { distance }
                     }
-                    Text(WeeklyGoal.remaining(goal, total: total))
+                    Text(miles && total < goal ? "Осталось " + units.distance((goal - total) * 1000) : WeeklyGoal.remaining(goal, total: total))
                         .font(.subheadline)
                         .foregroundStyle(total >= goal ? Color.runAccent : .white.opacity(0.72))
                         .fixedSize(horizontal: false, vertical: true)
@@ -108,23 +114,24 @@ struct TrainingInsights: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Цель на неделю")
-        .accessibilityValue("\(WeeklyGoal.label(total)) из \(WeeklyGoal.label(goal)) км, \(progressPercent)%")
+        .accessibilityValue("\(display(total)) из \(display(goal)) \(units.label), \(progressPercent)%")
         .accessibilityHint("Изменить недельную цель")
     }
 
     @ViewBuilder private var distance: some View {
-        Text(WeeklyGoal.label(total))
+        Text(display(total))
             .font(.system(size: 34, weight: .bold, design: .rounded))
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.65)
-        Text("из \(WeeklyGoal.label(goal)) км")
+        Text("из \(display(goal)) \(units.label)")
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.white.opacity(0.72))
     }
 }
 
 private struct WeeklyGoalEditor: View {
+    @AppStorage("launchVibration") private var vibration = true
     let total: Double
     let save: (Double) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -195,7 +202,7 @@ private struct WeeklyGoalEditor: View {
             }
         }
         .tint(.primary)
-        .sensoryFeedback(.selection, trigger: tick)
+        .sensoryFeedback(.selection, trigger: tick) { _, _ in vibration }
         .presentationDetents([.medium, .large])
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import WidgetKit
 
 @MainActor
 final class RunStore: ObservableObject {
@@ -56,6 +57,7 @@ final class RunStore: ObservableObject {
             runs = saved.sorted { $0.startedAt > $1.startedAt }
             canWrite = true
             errorMessage = nil
+            refreshWidget()
             return true
         } catch {
             canWrite = false
@@ -73,10 +75,27 @@ final class RunStore: ObservableObject {
             try RunFiles.write(updated, to: fileURL)
             errorMessage = nil
             runs = updated
+            refreshWidget()
             return true
         } catch {
             errorMessage = "Не удалось сохранить тренировку: \(error.localizedDescription)"
             return false
         }
+    }
+
+    func refreshWidget() {
+        let now = Date()
+        guard canWrite, let file = WeekSummary.file,
+              let week = Calendar.current.dateInterval(of: .weekOfYear, for: now) else { return }
+        let items = runs.filter { $0.startedAt >= week.start && $0.startedAt <= now }
+        let goal = UserDefaults.standard.object(forKey: "weeklyDistanceGoal") as? Double ?? 40
+        let summary = WeekSummary(end: week.end, meters: items.reduce(0) { $0 + $1.distanceMeters },
+                                  goal: goal * 1000, count: items.count, seconds: items.reduce(0) { $0 + $1.duration },
+                                  miles: RunUnits.current.miles)
+        guard let data = try? JSONEncoder().encode(summary), (try? Data(contentsOf: file)) != data else { return }
+        do {
+            try data.write(to: file, options: .atomic)
+            WidgetCenter.shared.reloadTimelines(ofKind: WeekSummary.kind)
+        } catch { return }
     }
 }

@@ -36,7 +36,7 @@ struct RoutePlannerView: View {
                         Text(message).font(.footnote)
                         Spacer()
                         Button("Закрыть") { store.errorMessage = nil }
-                    }.padding().background(.regularMaterial)
+                    }.padding().runPanelSurface()
                 }
             }
             .toolbar(saved ? .visible : .hidden, for: .navigationBar)
@@ -178,7 +178,7 @@ struct RoutePlannerView: View {
                     .disabled(busy || coordinates.count < 2)
             }
         }
-        .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .padding(14).runPanelSurface(radius: 18)
     }
 
     private var savedList: some View {

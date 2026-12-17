@@ -127,3 +127,69 @@ enum RunAward {
             .min { $0.startedAt < $1.startedAt }
     }
 }
+
+
+// Local aggregates only. Never serialize RunRecord into a model request.
+struct RunAnalysis {
+    let meters: Double
+    let seconds: Double
+    let continuous: Bool
+    let splits: [Double]
+    var pace: Double? { meters >= 100 && seconds > 0 ? seconds * 1000 / meters : nil }
+
+    init(_ run: RunRecord) {
+        meters = run.distanceMeters
+        seconds = run.duration
+        continuous = run.hasPlaybackData && run.trailingGapMeters == nil &&
+            run.points.allSatisfy { $0.source == nil && $0.distanceFromPreviousMeters != nil } &&
+            abs(run.points.reduce(0.0) { $0 + ($1.distanceFromPreviousMeters ?? 0) } - run.distanceMeters) < 1
+        let full = continuous ? run.kilometerSplits.map(\.seconds) : []
+        splits = full.allSatisfy { $0 > 0 } ? full : []
+    }
+
+    var observation: String {
+        guard continuous else { return "Запись неполная или с паузами. Сравнение отрезков пропущено." }
+        guard splits.count >= 2, let first = splits.first, let last = splits.last else {
+            return "Для сравнения начала и финиша нужны два полных километра."
+        }
+        let delta = Int((last - first).rounded())
+        if delta == 0 { return "Первый и последний полные километры заняли одинаковое время с точностью до секунды." }
+        return "Последний полный километр на \(abs(delta)) с " + (delta < 0 ? "быстрее" : "медленнее") + " первого."
+    }
+
+    var facts: String {
+        var fields = ["Дистанция \(Int(meters.rounded())) м", "время \(Int(seconds.rounded())) с"]
+        if let pace { fields.append("средний темп \(Int(pace.rounded())) с/км") }
+        fields.append(observation)
+        if let best = splits.min(), let slow = splits.max(), splits.count >= 2 {
+            fields.append("Полных км: \(splits.count), лучший \(Int(best.rounded())) с, самый медленный \(Int(slow.rounded())) с")
+        }
+        return fields.joined(separator: ". ")
+    }
+}
+
+struct ProgressPeriod {
+    var count = 0
+    var meters = 0.0
+    var seconds = 0.0
+    var days = Set<Date>()
+
+    static func periods(_ runs: [RunRecord], now: Date, calendar: Calendar = .current) -> [Self] {
+        let today = calendar.startOfDay(for: now)
+        guard let start = calendar.date(byAdding: .day, value: -29, to: today),
+              let prior = calendar.date(byAdding: .day, value: -30, to: start) else { return [Self(), Self()] }
+        var values = [Self(), Self()]
+        for run in runs where run.startedAt >= prior && run.startedAt <= now {
+            let i = run.startedAt >= start ? 0 : 1
+            values[i].count += 1
+            values[i].meters += run.distanceMeters
+            values[i].seconds += run.duration
+            values[i].days.insert(calendar.startOfDay(for: run.startedAt))
+        }
+        return values
+    }
+
+    var facts: String {
+        "\(count) тренировок, \(days.count) активных дней, \(Int(meters.rounded())) м, \(Int(seconds.rounded())) с"
+    }
+}

@@ -37,14 +37,29 @@ struct MedalButton: View {
                 Image(systemName: "chevron.right").font(.caption)
             }.padding(.vertical, 6)
         }.buttonStyle(.plain)
-        .sheet(isPresented: $show) {
-            VStack {
-                Text("Медаль за дистанцию").font(.headline)
-                MedalScene(meters: meters, reduced: reduced).accessibilityHidden(true)
-                Text(RunAward.title(meters)).font(.largeTitle.bold())
-                Text(date.formatted(date: .long, time: .omitted)).foregroundStyle(.secondary)
-                Button("Готово") { show = false }.buttonStyle(.bordered).padding()
-            }.padding().presentationDetents([.medium, .large])
+        .fullScreenCover(isPresented: $show) {
+            ZStack {
+                RadialGradient(colors: [Color(white: 0.21), Color(white: 0.05)],
+                               center: .center, startRadius: 0, endRadius: 420).ignoresSafeArea()
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("Медаль за дистанцию").font(.headline)
+                        Spacer()
+                        Button { show = false } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44).runGlassCircle()
+                        }.accessibilityLabel("Закрыть")
+                    }
+                    Spacer(minLength: 0)
+                    MedalScene(meters: meters, reduced: reduced)
+                        .aspectRatio(1, contentMode: .fit)
+                        .accessibilityHidden(true)
+                    Text(RunAward.title(meters)).font(.largeTitle.bold())
+                    Text(date.formatted(date: .long, time: .omitted)).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Label("Проведи пальцем, чтобы вращать", systemImage: "hand.draw")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding(20)
+            }.preferredColorScheme(.dark)
         }
     }
 }
@@ -93,33 +108,61 @@ private struct MedalScene: UIViewRepresentable {
         let disk = SCNCylinder(radius: 1, height: 0.16)
         disk.radialSegmentCount = 96
         add(disk, color, 0).eulerAngles.x = .pi / 2
+        // A raised, fluted edge catches the light as the medal turns.
+        let rib = SCNBox(width: 0.026, height: 0.016, length: 0.135, chamferRadius: 0.004)
+        for i in 0..<96 {
+            let angle = Float(i) * .pi / 48
+            let node = add(rib, color, 0)
+            node.position = SCNVector3(0.998 * cos(angle), 0.998 * sin(angle), 0)
+            node.eulerAngles.z = angle
+        }
         for sign: Float in [-1, 1] {
-            add(SCNTorus(ringRadius: 0.88, pipeRadius: 0.028), color, sign * 0.08).eulerAngles.x = .pi / 2
-            let text = SCNText(string: meters == 21098 ? "21.1" : (meters == 42195 ? "42.2" : "\(meters / 1000)"), extrusionDepth: 0.6)
+            add(SCNTorus(ringRadius: 0.91, pipeRadius: 0.032), color, sign * 0.08).eulerAngles.x = .pi / 2
+            add(SCNTorus(ringRadius: 0.82, pipeRadius: 0.009), color, sign * 0.08).eulerAngles.x = .pi / 2
+        }
+        func embossed(_ value: String, width: Float, y: Float, scaleLimit: Float) {
+            let text = SCNText(string: value, extrusionDepth: 0.45)
             text.font = .systemFont(ofSize: 10, weight: .black)
             text.flatness = 0.1
-            let label = add(text, .darkGray, sign * 0.081)
+            text.chamferRadius = 0.08
+            let label = add(text, UIColor(white: 0.13, alpha: 1), 0.081)
             let (lo, hi) = label.boundingBox
             label.pivot = SCNMatrix4MakeTranslation((lo.x + hi.x)/2, (lo.y + hi.y)/2, 0)
-            let scale = min(0.1, 1.42 / max(1, hi.x - lo.x))
+            let scale = min(scaleLimit, width / max(1, hi.x - lo.x))
             label.scale = SCNVector3(scale, scale, scale)
-            if sign < 0 { label.eulerAngles.y = .pi }
+            label.position.y = y
         }
+        let number = meters == 21098 ? "21.1" : (meters == 42195 ? "42.2" : "\(meters / 1000)")
+        embossed(number, width: 1.34, y: 0.12, scaleLimit: 0.102)
+        embossed("К М", width: 0.5, y: -0.43, scaleLimit: 0.024)
+        // The reverse uses the same artwork as the app icon.
+        add(SCNCylinder(radius: 0.8, height: 0.014), .black, -0.085).eulerAngles.x = .pi / 2
+        let mark = SCNPlane(width: 2.35, height: 2.35)
+        let face = add(mark, .black, -0.094)
+        face.eulerAngles.y = .pi
+        mark.firstMaterial?.lightingModel = .constant
+        mark.firstMaterial?.diffuse.contents = UIImage(named: "RunTrackerMark")
+        mark.firstMaterial?.specular.contents = UIColor.black
+        mark.firstMaterial?.blendMode = .add
+        mark.firstMaterial?.writesToDepthBuffer = false
+        face.renderingOrder = 10
         if !reduced {
             let turn = SCNAction.rotateBy(x: 0, y: 2 * .pi, z: 0, duration: 1.3)
             turn.timingMode = .easeInEaseOut
             coin.runAction(turn)
         }
+        context.coordinator.reduced = reduced
         context.coordinator.coin = coin
         view.addGestureRecognizer(UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.rotate(_:))))
         return view
     }
     func updateUIView(_ uiView: SCNView, context: Context) {
-        uiView.pointOfView?.camera?.orthographicScale = 1.25 * Double(max(1, uiView.bounds.height / max(1, uiView.bounds.width)))
+        context.coordinator.reduced = reduced
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator: NSObject {
         weak var coin: SCNNode?
+        var reduced = false
         @objc func rotate(_ pan: UIPanGestureRecognizer) {
             guard let coin else { return }
             if pan.state == .began {
@@ -131,6 +174,17 @@ private struct MedalScene: UIViewRepresentable {
             coin.eulerAngles.y += Float(delta.x / 85)
             coin.eulerAngles.x += Float(delta.y / 85)
             pan.setTranslation(.zero, in: pan.view)
+            if pan.state == .ended && !reduced {
+                let v = pan.velocity(in: pan.view)
+                let speed = hypot(v.x, v.y)
+                guard speed > 120 else { return }
+                let duration = min(1.15, 0.18 + speed / 2600)
+                let angle = min(2.5 * CGFloat.pi, speed * duration / 170)
+                let spin = SCNAction.rotateBy(x: v.y / speed * angle, y: v.x / speed * angle,
+                                              z: 0, duration: Double(duration))
+                spin.timingMode = .easeOut
+                coin.runAction(spin)
+            }
         }
     }
 }

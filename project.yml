@@ -23,6 +23,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app
+        CODE_SIGN_ENTITLEMENTS: RunShared.entitlements
         SWIFT_VERSION: "5.9"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) RUNTRACKER_APP"
         INFOPLIST_FILE: Sources/Info.plist
@@ -41,6 +42,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runtracker.app.RunWidget
+        CODE_SIGN_ENTITLEMENTS: RunShared.entitlements
         SWIFT_VERSION: "5.9"
         INFOPLIST_FILE: RunWidget/Info.plist
         GENERATE_INFOPLIST_FILE: NO

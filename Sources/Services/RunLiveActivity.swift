@@ -15,7 +15,7 @@ final class RunLiveActivity {
             distanceMeters: distance, elapsedSeconds: elapsed,
             averagePace: distance >= 50 ? elapsed / (distance / 1000) : nil,
             runningSince: running ? Date().addingTimeInterval(-elapsed) : nil,
-            currentPace: currentPace, remainingMeters: targetDistance.map { max(0, $0 - distance) })
+            currentPace: currentPace, remainingMeters: targetDistance.map { max(0, $0 - distance) }, miles: RunUnits.current.miles)
         let content = ActivityContent(state: state, staleDate: nil)
         if activity == nil {
             activity = Activity<RunActivityAttributes>.activities.first { $0.attributes.startedAt == startedAt }
@@ -30,7 +30,7 @@ final class RunLiveActivity {
 
     func end(distance: Double, elapsed: Double) {
         pending?.cancel()
-        let state = RunActivityAttributes.ContentState(distanceMeters: distance, elapsedSeconds: elapsed, averagePace: distance >= 50 ? elapsed / (distance / 1000) : nil, runningSince: nil)
+        let state = RunActivityAttributes.ContentState(distanceMeters: distance, elapsedSeconds: elapsed, averagePace: distance >= 50 ? elapsed / (distance / 1000) : nil, runningSince: nil, miles: RunUnits.current.miles)
         let activities = Activity<RunActivityAttributes>.activities
         activity = nil
         lastUpdate = .distantPast

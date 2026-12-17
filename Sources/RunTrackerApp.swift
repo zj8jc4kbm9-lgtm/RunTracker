@@ -6,6 +6,6 @@ extension Color {
 @main struct RunTrackerApp: App {
     init() { OfflineMapStyle.configure() }
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.light) }
+        WindowGroup { ContentView() }
     }
 }

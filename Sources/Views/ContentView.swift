@@ -5,6 +5,9 @@ import Pow
 
 struct ContentView: View {
     @StateObject private var tracker = LocationTrackingManager.shared
+    @AppStorage("runMiles") private var miles = false
+    @AppStorage("weeklyDistanceGoal") private var weeklyGoal = 40.0
+    private var units: RunUnits { RunUnits(miles: miles) }
     @StateObject private var store = RunStore()
     @StateObject private var routeStore = PlannedRouteStore()
     @StateObject private var locationService = SharedLocationService()
@@ -29,6 +32,9 @@ struct ContentView: View {
     @AppStorage("targetPaceSeconds") private var targetPace = 0
     @State private var showPaceSettings = false
     @State private var showTrainingTools = false
+    @State private var countdownID: UUID?
+    @State private var countdown = 3
+    @AppStorage("launchVibration") private var vibration = true
     @AppStorage("hideRunMap") private var hideRunMap = false
     @State private var revealMap = false
     @State private var intervalPlan = IntervalPlan.load()
@@ -61,19 +67,23 @@ struct ContentView: View {
 
             statisticsScreen
                 .tabItem {
-                    Label("Статистика", systemImage: "chart.bar")
+                    Label("Прогресс", systemImage: "chart.line.uptrend.xyaxis")
                 }
                 .tag(3)
 
-            CoachView(runs: store.runs, tracking: tracker.isTracking, connected: networkMonitor.isConnected) { workout in
-                coachWorkout = workout
-                selectedTab = 0
-            }
-            .tabItem { Label("Тренер", systemImage: "sparkles") }
-            .tag(4)
+            NavigationStack { RunSettingsView(store: store, tracker: tracker) }
+                .tabItem { Image(systemName: "gearshape").accessibilityLabel("Настройки") }
+                .tag(4)
         }
         .tint(Color.primary)
-        .sensoryFeedback(.selection, trigger: selectedTab)
+        .sensoryFeedback(.selection, trigger: selectedTab) { _, _ in vibration }
+        .allowsHitTesting(countdownID == nil)
+        .accessibilityHidden(countdownID != nil)
+        .overlay {
+            if let id = countdownID {
+                countdownView.task(id: id) { await countDown(id) }
+            }
+        }
         .allowsHitTesting(!showLaunchSplash)
         .accessibilityHidden(showLaunchSplash)
         .overlay {
@@ -93,10 +103,14 @@ struct ContentView: View {
             updatePreview()
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { cancelCountdown() }
             if phase == .background { tracker.saveCheckpoint() }
+            if phase == .active { store.refreshWidget() }
             updatePreview()
         }
-        .onChange(of: selectedTab) { _, _ in updatePreview() }
+        .onChange(of: weeklyGoal) { _, _ in store.refreshWidget() }
+        .onChange(of: miles) { _, _ in store.refreshWidget() }
+        .onChange(of: selectedTab) { _, _ in cancelCountdown(); updatePreview() }
         .onChange(of: tracker.isTracking) { _, _ in updatePreview() }
         .onChange(of: tracker.isPaused) { _, _ in updatePreview() }
         .sheet(item: $completedRun) { run in
@@ -193,6 +207,43 @@ struct ContentView: View {
         })
     }
 
+    private var countdownView: some View {
+        ZStack {
+            Color.runPanel.opacity(0.96).ignoresSafeArea()
+            VStack(spacing: 28) {
+                Text("До старта").font(.title2.weight(.medium)).foregroundStyle(.white)
+                Text("\(countdown)")
+                    .font(.system(size: 144, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color.runAccent)
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: countdown)
+                Button("Отменить", action: cancelCountdown)
+                    .buttonStyle(.bordered).controlSize(.large).tint(.white)
+            }
+        }
+        .accessibilityAction(.escape) { cancelCountdown() }
+    }
+
+    private func cancelCountdown() {
+        guard countdownID != nil else { return }
+        countdownID = nil
+        if !tracker.isTracking { tracker.stopSpeech() }
+    }
+
+    @MainActor private func countDown(_ id: UUID) async {
+        defer { if countdownID == id { cancelCountdown() } }
+        for number in [3, 2, 1] {
+            guard countdownID == id, !tracker.isTracking, !Task.isCancelled else { return }
+            countdown = number
+            tracker.announceCountdown(number)
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+        guard countdownID == id, !Task.isCancelled, scenePhase == .active,
+              selectedTab == 0, !tracker.isTracking else { return }
+        countdownID = nil
+        tracker.start(targetDistance: selectedTarget, path: selectedRoute?.coordinates ?? [], workout: coachWorkout)
+    }
+
     @ViewBuilder private var runControls: some View {
         if tracker.isFinishing {
             ProgressView("Сохраняем дистанцию…")
@@ -230,10 +281,10 @@ struct ContentView: View {
             }
         } else {
             Button {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.75)) {
-                    showTrainingTools = false
-                    tracker.start(targetDistance: selectedTarget, path: selectedRoute?.coordinates ?? [], workout: coachWorkout)
-                }
+                guard countdownID == nil else { return }
+                showTrainingTools = false
+                countdown = 3
+                countdownID = UUID()
             } label: {
                 Label("Начать тренировку", systemImage: "play.fill")
                     .font(.headline)
@@ -247,19 +298,17 @@ struct ContentView: View {
         }
     }
 
-    private var runScreen: some View {
+    private var trainingSummary: String {
+        if tracker.isTracking { return tracker.coachWorkout?.title ?? "Панель тренировки" }
+        if let workout = coachWorkout { return workout.title }
+        if let route = selectedRoute { return route.name }
+        return intervalPlan.enabled ? "Интервальная тренировка" : "Настроить пробежку"
+    }
+
+    private var trainingPanel: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    RunDashboard(tracker: tracker, target: tracker.isTracking ? tracker.targetDistance : selectedTarget)
-                    GPSStatus(tracker: tracker, preview: locationService)
-                    if let target = tracker.isTracking ? tracker.targetDistance : selectedTarget {
-                        let remaining = max(0, target - tracker.distanceMeters)
-                        HStack(spacing: 10) {
-                            metric(title: "Осталось", value: String(format: "%.2f", remaining / 1000), unit: "км")
-                            metric(title: "Прогноз финиша", value: tracker.distanceMeters > 50 ? Self.timeString(tracker.elapsedSeconds + remaining * tracker.elapsedSeconds / tracker.distanceMeters) : "—", unit: "общее время")
-                        }
-                    }
+                VStack(spacing: 14) {
                     if let workout = tracker.isTracking ? tracker.coachWorkout : coachWorkout {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -267,37 +316,9 @@ struct ContentView: View {
                                 Spacer()
                                 if !tracker.isTracking { Button { coachWorkout = nil } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Убрать тренировку") }
                             }
-                            Text(String(format: "Цель: %.1f км", workout.kilometers)).font(.title2.bold().monospacedDigit())
-                            ProgressView(value: min(1, tracker.isTracking ? tracker.distanceMeters / max(1, workout.kilometers * 1000) : 0)).tint(.runAccent)
                             Text(workout.explanation).font(.caption).foregroundStyle(.secondary)
                         }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
                     }
-                    HeartRatePanel(monitor: heartMonitor)
-                    DisclosureGroup(isExpanded: $showTrainingTools) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            NavigationLink {
-                                RunPreferences(tracker: tracker)
-                            } label: {
-                                Label("Параметры бега", systemImage: "slider.horizontal.3")
-                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            }
-                            paceCoach
-                            IntervalCoach(plan: displayedPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
-                        }
-                        .padding(.top, 10)
-                    } label: {
-                        Label {
-                            Text("Инструменты тренировки").font(.subheadline.weight(.semibold))
-                        } icon: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 30, height: 30)
-                                .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 9))
-                        }
-                    }
-                    .padding(14)
-                    .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
                     if !tracker.isTracking {
                         NavigationLink {
                             ShoeCollection(store: store)
@@ -314,48 +335,122 @@ struct ContentView: View {
                             }.padding(12)
                                 .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
                         }
-                        Picker("Маршрут", selection: $selectedRouteID) {
-                            Text("Без маршрута").tag(UUID?.none)
-                            ForEach(routeStore.routes) { route in
-                                Text(route.name).tag(Optional(route.id))
-                            }
-                        }.pickerStyle(.menu)
+                        LabeledContent("Маршрут") {
+                            Picker("Маршрут", selection: $selectedRouteID) {
+                                Text("Без маршрута").tag(UUID?.none)
+                                ForEach(routeStore.routes) { route in
+                                    Text(route.name).tag(Optional(route.id))
+                                }
+                            }.pickerStyle(.menu).labelsHidden()
+                        }.padding(.horizontal, 12)
                     }
-                    if hideRunMap && tracker.isTracking {
-                        Button {
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { revealMap.toggle() }
-                        } label: {
-                            Label(revealMap ? "Скрыть карту" : "Показать карту", systemImage: "map")
-                                .frame(maxWidth: .infinity)
-                        }.buttonStyle(.bordered)
+                    if tracker.isTracking {
+                        HStack {
+                            Text("Средний темп")
+                            Spacer()
+                            Text(Self.paceString(units.pace(tracker.distanceMeters >= 10 ? tracker.elapsedSeconds * 1000 / tracker.distanceMeters : nil)) + " /" + units.label)
+                                .monospacedDigit()
+                        }
                     }
-                    if !hideRunMap || !tracker.isTracking || revealMap {
-                        RunMapPanel(tracker: tracker, locationService: locationService,
-                                networkMonitor: networkMonitor, selectedRoute: selectedRoute,
-                                showOfflineMaps: $showOfflineMaps)
+                    if displayedPlan.wrappedValue.enabled {
+                        Text("На время интервалов целевой темп отключён.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else { paceCoach }
+                    IntervalCoach(plan: displayedPlan, elapsed: tracker.elapsedSeconds, tracking: tracker.isTracking)
+                    HeartRatePanel(monitor: heartMonitor)
+                    NavigationLink {
+                        RunPreferences(tracker: tracker)
+                    } label: {
+                        Label("Параметры бега", systemImage: "slider.horizontal.3")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     }
-                    if tracker.isRecoveredSession {
-                        Label(
-                            "Найдена незавершённая тренировка. Запись восстановлена и поставлена на паузу.",
-                            systemImage: "arrow.uturn.backward.circle"
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-
+                }.padding()
+            }
+            .navigationTitle("Панель тренировки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { showTrainingTools = false }
                 }
-                .padding()
+            }
+            .sheet(isPresented: $showPaceSettings) { paceSettings }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var runScreen: some View {
+        NavigationStack {
+            GeometryReader { area in
+                let available = area.size.height - area.safeAreaInsets.bottom - area.safeAreaInsets.top
+                let mapHeight = min(260, max(160, available - 220))
+                ScrollView {
+                    VStack(spacing: 8) {
+                        RunDashboard(tracker: tracker, target: tracker.isTracking ? tracker.targetDistance : selectedTarget)
+                        if tracker.isTracking && tracker.activePlan.enabled {
+                            let stage = tracker.activePlan.stage(at: tracker.elapsedSeconds)
+                            HStack {
+                                Label(stage.title, systemImage: "timer")
+                                Spacer()
+                                Text(Self.timeString(Double(stage.remaining))).monospacedDigit()
+                            }.font(.headline)
+                        }
+                        if hideRunMap && tracker.isTracking && !revealMap { GPSStatus(tracker: tracker, preview: locationService) }
+                        if hideRunMap && tracker.isTracking {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { revealMap.toggle() }
+                            } label: {
+                                Label(revealMap ? "Скрыть карту" : "Показать карту", systemImage: "map")
+                                    .frame(maxWidth: .infinity)
+                            }.buttonStyle(.bordered)
+                        }
+                        if !hideRunMap || !tracker.isTracking || revealMap {
+                            RunMapPanel(tracker: tracker, locationService: locationService,
+                                    networkMonitor: networkMonitor, selectedRoute: selectedRoute,
+                                    showOfflineMaps: $showOfflineMaps, mapHeight: mapHeight)
+                        }
+                        if tracker.isRecoveredSession {
+                            Label(
+                                "Найдена незавершённая тренировка. Запись восстановлена и поставлена на паузу.",
+                                systemImage: "arrow.uturn.backward.circle"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .id(finishCount)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                runControls
-                    .font(.headline)
+                VStack(spacing: 8) {
+                    Button { showTrainingTools = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "slider.horizontal.3")
+                            Text(trainingSummary).lineLimit(1)
+                            Spacer()
+                            if let bpm = heartMonitor.bpm {
+                                Label("\(bpm)", systemImage: "heart.fill").monospacedDigit()
+                                    .accessibilityLabel("Пульс \(bpm) ударов в минуту")
+                            }
+                            Image(systemName: "chevron.up").font(.caption)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 46)
+                        .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .accessibilityHint("Открыть панель тренировки")
+                    runControls
+                        .font(.headline)
+                }
                     .minimumScaleFactor(0.75)
                     .controlSize(tracker.isTracking ? .regular : .large)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial)
+                    .runPanelSurface()
                     .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: tracker.isTracking)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: tracker.isPaused)
             }
@@ -374,16 +469,10 @@ struct ContentView: View {
                 }
                 Button("Продолжить запись", role: .cancel) {}
             }
-            .sheet(isPresented: $showPaceSettings) { paceSettings }
+            .sheet(isPresented: $showTrainingTools) { trainingPanel }
             .navigationTitle("Тренировка")
+            .navigationBarTitleDisplayMode(.inline)
             .onChange(of: hideRunMap) { _, _ in revealMap = false }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        RunSettingsView(store: store, tracker: tracker)
-                    } label: { Label("Настройки", systemImage: "gearshape") }
-                }
-            }
             .sheet(isPresented: $showOfflineMaps) { NavigationStack { OfflineMapsView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showOfflineMaps = false } } } } }
         }
     }
@@ -410,9 +499,9 @@ struct ContentView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(run.startedAt.formatted(date: .abbreviated, time: .shortened))
                                             .font(.caption).foregroundStyle(.secondary)
-                                        Text(String(format: "%.2f км", run.distanceKilometers))
+                                        Text(units.distance(run.distanceMeters))
                                             .font(.title3.bold().monospacedDigit())
-                                        Text("\(Self.timeString(run.duration))  ·  \(Self.paceString(run.averagePaceSecondsPerKilometer)) /км")
+                                        Text("\(Self.timeString(run.duration))  ·  \(Self.paceString(units.pace(run.averagePaceSecondsPerKilometer))) /\(units.label)")
                                             .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                                     }
                                 }
@@ -424,7 +513,7 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("История")
-            .changeEffect(.feedback(hapticNotification: .success), value: finishCount)
+            .changeEffect(.feedback(hapticNotification: .success), value: finishCount, isEnabled: vibration)
             .changeEffect(.spray(origin: .top) { Image(systemName: "sparkle").foregroundStyle(Color.runAccent) }, value: finishCount, isEnabled: !reduceMotion)
         }
     }
@@ -440,10 +529,48 @@ struct ContentView: View {
     private var statisticsScreen: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
                     TrainingInsights(runs: store.runs)
-                    if !store.runs.isEmpty { RunWorld(runs: store.runs) }
-                    if !store.runs.isEmpty { MedalCollection(runs: store.runs) }
+                    if let latest = store.runs.first {
+                        ProgressOverview(latest: latest, history: store.runs, network: networkMonitor)
+                        VStack(spacing: 0) {
+                            if store.runs.count > 1 {
+                                NavigationLink {
+                                    RunComparison(runs: store.runs, network: networkMonitor)
+                                } label: { progressLink("Сравнить пробежки", "arrow.left.arrow.right") }
+                                Divider()
+                            }
+                            NavigationLink {
+                                detailedStatistics
+                            } label: { progressLink("Статистика и рекорды", "chart.bar") }
+                            Divider()
+                            NavigationLink {
+                                ScrollView { RunWorld(runs: store.runs).padding() }.navigationTitle("Карта пробежек")
+                            } label: { progressLink("Карта пробежек", "map") }
+                        }
+                        .padding(.horizontal)
+                        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+                    } else {
+                        ContentUnavailableView("Пока нет пробежек", systemImage: "figure.run",
+                            description: Text("После первой тренировки здесь появится разбор."))
+                    }
+                }.padding()
+            }.navigationTitle("Прогресс")
+        }
+    }
+
+    private func progressLink(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).frame(width: 24)
+            Text(title).font(.body.weight(.medium))
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+        }.padding(.vertical, 16).contentShape(Rectangle())
+    }
+
+    private var detailedStatistics: some View {
+            ScrollView {
+                VStack(spacing: 18) {
                     Picker("Период", selection: $period) {
                         Text("Неделя").tag(0)
                         Text("Месяц").tag(1)
@@ -452,12 +579,12 @@ struct ContentView: View {
                     }.pickerStyle(.segmented)
                     Chart {
                         ForEach(filteredRuns) { run in
-                            BarMark(x: .value("Дата", run.startedAt, unit: .day), y: .value("Км", run.distanceKilometers))
-                                .foregroundStyle(Color.runPanel.opacity(0.84))
+                            BarMark(x: .value("Дата", run.startedAt, unit: .day), y: .value(units.label, run.distanceMeters / units.meters))
+                                .foregroundStyle(Color.primary.opacity(0.84))
                         }
                     }.frame(height: 160)
                     .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: period)
-                    .chartYAxisLabel("км")
+                    .chartYAxisLabel(units.label)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10),
                                              count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                         statisticsMetric(
@@ -466,14 +593,14 @@ struct ContentView: View {
                             unit: ""
                         )
                         statisticsMetric(
-                            title: "Общий километраж",
-                            value: String(format: "%.1f", filteredRuns.reduce(0) { $0 + $1.distanceKilometers }),
-                            unit: "км"
+                            title: "Дистанция",
+                            value: String(format: "%.1f", filteredRuns.reduce(0) { $0 + $1.distanceMeters / units.meters }),
+                            unit: units.label
                         )
                         statisticsMetric(
                             title: "Самая длинная",
-                            value: String(format: "%.2f", filteredRuns.map(\.distanceKilometers).max() ?? 0),
-                            unit: "км"
+                            value: String(format: "%.2f", (filteredRuns.map(\.distanceMeters).max() ?? 0) / units.meters),
+                            unit: units.label
                         )
                         statisticsMetric(
                             title: "Общее время",
@@ -482,6 +609,8 @@ struct ContentView: View {
                         )
                     }
 
+                    TrainingInsights(runs: store.runs, calendarOnly: true)
+                    MedalCollection(runs: store.runs)
                     DisclosureGroup("Личные рекорды", isExpanded: $recordsExpanded) {
                         VStack(alignment: .leading, spacing: 12) {
 
@@ -514,8 +643,6 @@ struct ContentView: View {
                 .padding()
             }
             .navigationTitle("Статистика")
-
-        }
     }
 
     private var bestDistances: [(title: String, meters: Double)] {
@@ -563,29 +690,6 @@ struct ContentView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func metric(title: String, value: String, unit: String) -> some View {
-        VStack(spacing: 5) {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 30, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: value)
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-            if !unit.isEmpty {
-                Text(unit)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-    }
-
     static func timeString(_ seconds: TimeInterval) -> String {
         guard let total = Int(exactly: seconds.rounded(.towardZero)), total >= 0 else { return "--:--" }
         let hours = total / 3_600
@@ -604,6 +708,7 @@ struct ContentView: View {
 }
 
 private struct RunDetailView: View {
+    private var units: RunUnits { .current }
     let run: RunRecord
     @ObservedObject var store: RunStore
     @AppStorage("runningShoes") private var shoeData = Data()
@@ -677,11 +782,11 @@ private struct RunDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack {
-                    detailMetric("Расстояние", String(format: "%.2f км", run.distanceKilometers))
+                    detailMetric("Расстояние", units.distance(run.distanceMeters))
                     detailMetric("Время", ContentView.timeString(run.duration))
                 }
                 HStack {
-                    detailMetric("Средний темп", "\(ContentView.paceString(run.averagePaceSecondsPerKilometer)) мин/км")
+                    detailMetric("Средний темп", "\(ContentView.paceString(units.pace(run.averagePaceSecondsPerKilometer))) мин/\(units.label)")
                 }
                 ShoeMenu(shoes: RunningShoe.collection(RunningShoe.decode(shoeData), runs: store.runs),
                          selected: store.runs.first(where: { $0.id == run.id })?.shoe) {
@@ -703,7 +808,7 @@ private struct RunDetailView: View {
                         ForEach(run.points) { point in
                             if let elapsed = point.elapsedSeconds {
                                 LineMark(x: .value("Минуты", elapsed / 60), y: .value("Метры", point.altitude))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(.primary)
                             }
                         }
                     }.frame(height: 160)

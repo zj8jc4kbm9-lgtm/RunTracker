@@ -7,6 +7,8 @@ struct RunMapPanel: View {
     @ObservedObject var networkMonitor: NetworkMonitor
     let selectedRoute: PlannedRoute?
     @Binding var showOfflineMaps: Bool
+    let mapHeight: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("runTrackerSatelliteMap") private var satelliteMapEnabled = false
     @AppStorage("runMapMode") private var runMapMode = "automatic"
     @State private var centerRequest = 0
@@ -57,13 +59,16 @@ struct RunMapPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Button { showOfflineMaps = true } label: {
-                    Label("Офлайн-карты", systemImage: "square.and.arrow.down")
-                }
-                Spacer()
+        VStack(spacing: 4) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                GPSStatus(tracker: tracker, preview: locationService)
                 Menu {
+                    Text("Режим: " + mapModeTitle)
+                    Button { showOfflineMaps = true } label: {
+                        Label("Офлайн-карты", systemImage: "square.and.arrow.down")
+                    }
+                    Divider()
                     Text("В авто сначала используем скачанную карту. Смена карты не прерывает запись GPS.")
                     Button {
                         runMapMode = "automatic"
@@ -81,24 +86,23 @@ struct RunMapPanel: View {
                         Label("Всегда офлайн", systemImage: "map.fill")
                     }
                 } label: {
-                    Label(mapModeTitle, systemImage: mapModeIcon)
-                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: mapModeIcon)
+                        Text(mapStatus)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.font(.caption.weight(.semibold)).frame(minHeight: 44)
                 }
-                .accessibilityLabel("Режим карты")
+                .accessibilityLabel("Режим карты").accessibilityValue(mapModeTitle + ", " + mapStatus)
             }
             .font(.subheadline)
 
-            Label(mapStatus, systemImage: isOfflineMapActive ? "map" : "globe")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if isOfflineMapActive {
                 GeometryReader { geometry in
                     OfflineRunMap(viewport: viewport, width: Double(geometry.size.width),
                                   centerRequest: centerRequest, lines: tracker.points.recordedLines,
                                   planned: plannedCoordinates, location: position)
                 }
-                .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 18))
+                .frame(height: mapHeight).clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay(alignment: .topTrailing) {
                     Button { centerRequest += 1 } label: {
                         Image(systemName: "location.fill")
@@ -141,7 +145,7 @@ struct RunMapPanel: View {
                 }
                 .onMapCameraChange(frequency: .onEnd) { viewport.region = $0.region }
 
-                .frame(height: 260)
+                .frame(height: mapHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay(alignment: .topTrailing) {
                     VStack(spacing: 8) {

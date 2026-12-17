@@ -69,7 +69,7 @@ struct RunWorld: View {
                                 Text("Год").tag(365)
                                 Text("Всё").tag(0)
                             }.pickerStyle(.segmented)
-                        }.padding().background(.regularMaterial)
+                        }.padding().runPanelSurface()
                     }
                     .navigationTitle("Карта пробежек")
                     .navigationBarTitleDisplayMode(.inline)

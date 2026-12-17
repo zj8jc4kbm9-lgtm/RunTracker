@@ -93,6 +93,29 @@ func testTracking() throws {
         p.speedAccuracy = 0.3
         return p
     }
+    let stable = [fix(0, 0), fix(1, 3), fix(2, 6)]
+    precondition(DistanceFilter.stableStart(stable, now: epoch.addingTimeInterval(2)))
+    precondition(!DistanceFilter.stableStart(stable, now: epoch.addingTimeInterval(7)))
+    precondition(!DistanceFilter.stableStart([fix(0, 0), fix(1, 60), fix(2, 6)], now: epoch.addingTimeInterval(2)))
+    precondition(!DistanceFilter.stableStart([fix(0, 0), fix(1, 3, accuracy: 18), fix(2, 6)], now: epoch.addingTimeInterval(2)))
+    let ramp = (0...30).map { i in
+        fix(i, 0).withTrackingMetrics(elapsedSeconds: Double(i), distanceFromPreviousMeters: i > 20 ? 4 : 2)
+    }
+    let atEnd = epoch.addingTimeInterval(30)
+    precondition(DistanceFilter.livePace(ramp, since: epoch, now: atEnd) == 250)
+    precondition(DistanceFilter.livePace(ramp, since: epoch.addingTimeInterval(27), now: atEnd) == nil)
+    var resumedPace = ramp
+    resumedPace[28].source = .resume
+    precondition(DistanceFilter.livePace(resumedPace, since: epoch, now: atEnd) == nil)
+    resumedPace[28].source = .steps
+    precondition(DistanceFilter.livePace(resumedPace, since: epoch, now: atEnd) == nil)
+    let bendEnd = fix(8, 12, 12).withTrackingMetrics(elapsedSeconds: 8, distanceFromPreviousMeters: 17)
+    let fresh = StrideProfile()
+    precondition(fresh.shortCorrection(from: fix(0, 0), to: bendEnd, steps: 20, sensorMeters: 24) == 24)
+    precondition(fresh.shortCorrection(from: fix(0, 0), to: bendEnd, steps: 20, sensorMeters: 18) == nil)
+    precondition(fresh.shortCorrection(from: fix(0, 0, speed: 0), to: bendEnd, steps: 20, sensorMeters: 24) == nil)
+    precondition(fresh.shortCorrection(from: fix(0, 0), to: bendEnd, steps: 20, sensorMeters: 42) == nil)
+    precondition(fresh.gapEstimate(steps: 10, sensorMeters: 12, seconds: 4, edge: true) == nil)
     let area = DownloadedArea(south: -0.01, west: -0.01, north: 0.01, east: 0.001)
     func replay(_ fixes: [RoutePoint], switchMaps: Bool = false, resume: Bool = false) -> [RoutePoint] {
         var filter = DistanceFilter()
@@ -134,6 +157,13 @@ func testTracking() throws {
     precondition(abs(distance(replay(turn)) - 180) < 1)
     let rest = (0...90).map { i in fix(i, i % 2 == 0 ? 4 : -4, accuracy: 8, speed: 0) }
     precondition(distance(replay(rest)) == 0 && replay(rest).recoveryNote() == nil)
+    let braking = replay([fix(0, 0), fix(1, 3), fix(5, 9, speed: 0),
+                          fix(6, 12, speed: 0), fix(10, 10, speed: 0)])
+    precondition(abs(distance(braking) - 9) < 0.1)
+    let stopDrift = replay([fix(0, 0), fix(1, 3), fix(2, 11, speed: 0), fix(6, 3, speed: 0)])
+    precondition(abs(distance(stopDrift) - 3) < 0.1)
+    let weakStop = replay([fix(0, 0), fix(4, 6, accuracy: 18, speed: 0)])
+    precondition(distance(weakStop) == 0)
     let noise = (0...60).map { i in fix(i, Double(i * 3), i % 2 == 0 ? -2 : 2, accuracy: 12) }
     let raw = RouteGeometry.distance(of: noise.map(\.coordinate))
     let smooth = distance(replay(noise))
@@ -154,6 +184,18 @@ func testTracking() throws {
     precondition(DistanceFilter.stepEstimate(steps: 120, sensorMeters: 135, stride: nil, seconds: 50) == 135)
     precondition(DistanceFilter.stepEstimate(steps: 800, sensorMeters: 800, stride: nil, seconds: 50) == nil)
     precondition(DistanceFilter.stepEstimate(steps: 0, sensorMeters: 0, stride: nil, seconds: 50) == nil)
+    let shortEnd = epoch.addingTimeInterval(8)
+    precondition(DistanceFilter.unrecordedStart(segment: epoch, lastFix: nil, end: shortEnd, withSteps: true) == epoch)
+    precondition(DistanceFilter.unrecordedStart(segment: epoch, lastFix: nil, end: shortEnd) == nil)
+    precondition(DistanceFilter.unrecordedStart(segment: epoch, lastFix: epoch.addingTimeInterval(3), end: shortEnd, withSteps: true) == nil)
+    precondition(DistanceFilter.covers(from: epoch, to: shortEnd, sampleStart: epoch, sampleEnd: shortEnd))
+    precondition(!DistanceFilter.covers(from: epoch, to: shortEnd, sampleStart: epoch, sampleEnd: shortEnd.addingTimeInterval(-3)))
+    let freshStride = StrideProfile()
+    precondition(freshStride.gapEstimate(steps: 20, sensorMeters: 23, seconds: 8, edge: true) == 23)
+    precondition(freshStride.gapEstimate(steps: 20, sensorMeters: 23, seconds: 8) == nil)
+    precondition(freshStride.gapEstimate(steps: 2, sensorMeters: 3, seconds: 8, edge: true) == nil)
+    precondition(freshStride.gapEstimate(steps: 20, sensorMeters: nil, seconds: 8, edge: true) == nil)
+    precondition(freshStride.gapEstimate(steps: 20, sensorMeters: 80, seconds: 8, edge: true) == nil)
     let resumedAt = epoch.addingTimeInterval(80)
     precondition(DistanceFilter.unrecordedStart(segment: resumedAt, lastFix: epoch,
                  end: epoch.addingTimeInterval(92)) == nil)
@@ -221,6 +263,7 @@ func testTracking() throws {
     precondition(decodedProfile.length(cadence: 2.5, speedHint: 3) == 1.2)
     precondition(decodedProfile.length(cadence: 2.5, speedHint: 2) == 0.8)
     precondition(decodedProfile.length(cadence: 2.5, speedHint: nil) == nil)
+    precondition(decodedProfile.gapEstimate(steps: 10, sensorMeters: 12, seconds: 4, edge: true) == 12)
     precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: 86, seconds: 30) == 90)
     precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: 61, seconds: 30) == 60)
     precondition(decodedProfile.gapEstimate(steps: 75, sensorMeters: nil, seconds: 30) == nil)
@@ -288,6 +331,18 @@ func testTracking() throws {
             precondition(result.adjustment == 0 && abs(distance(result.points) - 72) < 0.1)
         }
     }
+    let spikeFixes = (0...8).map { i in fix(i, Double(i * 3), i == 4 ? 6 : 0) }
+    let spikeTrack = replay(spikeFixes)
+    let repaired = RunRefinement.refine(spikeTrack)
+    precondition(distance(spikeTrack) > 30 && abs(distance(repaired.points) - 24) < 0.1)
+    precondition(abs(distance(spikeTrack) + repaired.adjustment - distance(repaired.points)) < 0.001)
+    precondition(repaired.points.map(\.latitude) == spikeTrack.map(\.latitude))
+    var interrupted = spikeTrack
+    interrupted[4].source = .resume
+    precondition(RunRefinement.refine(interrupted).adjustment == 0)
+    var uncertain = spikeTrack
+    uncertain[4].speedAccuracy = 2
+    precondition(RunRefinement.refine(uncertain).adjustment == 0)
     let biased = (0...80).map { i in fix(i, Double(i * 3), speed: 3.2) }
     let corrected = RunRefinement.refine(replay(biased))
     precondition(abs(distance(corrected.points) - 240) < 0.1)
@@ -390,6 +445,17 @@ do {
     let old = example(-1, 630, offset: 0.00005)
     let past = [example(-2, 680), old, example(-1, 500, reverse: true), example(-1, 640, offset: 0.01),
                 example(-1, 650, source: .steps), current, example(1, 480)]
+    let analysis = RunAnalysis(current)
+    precondition(analysis.continuous && analysis.splits.count == 2 && analysis.pace == 300)
+    precondition(RunAnalysis(example(0, 600, source: .steps)).splits.isEmpty)
+    precondition(RunAnalysis(example(0, 600, source: .resume)).splits.isEmpty)
+    precondition(!analysis.facts.contains(current.id.uuidString))
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(secondsFromGMT: 0)!
+    let windows = ProgressPeriod.periods([current, example(0, 720), example(-29, 660),
+        example(-30, 600), example(-59, 600), example(-60, 800), example(1, 900)], now: today, calendar: utc)
+    precondition(windows[0].count == 3 && windows[0].days.count == 2 && windows[0].meters == 6000)
+    precondition(windows[1].count == 2 && windows[1].seconds == 1200)
     let story = RunStory(run: current, history: past)
     precondition(RunStory(run: current, history: [old]).record != nil)
     precondition(story.record == nil)

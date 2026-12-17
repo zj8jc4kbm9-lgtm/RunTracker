@@ -1,11 +1,55 @@
 import SwiftUI
+import AVFoundation
 
 struct RunSettingsView: View {
     @ObservedObject var store: RunStore
     @ObservedObject var tracker: LocationTrackingManager
+    @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
+    @AppStorage("eventVoiceEnabled") private var eventVoice = true
+    @AppStorage("intervalVoiceEnabled") private var intervalVoice = true
+    @AppStorage("runSound") private var sound = true
+    @AppStorage("runMiles") private var miles = false
+    @AppStorage("dashboardMetric") private var metric = 0
+    @AppStorage("runGlassEnabled") private var glass = true
+    @AppStorage("launchVibration") private var vibration = true
     @AppStorage("hideRunMap") private var hideRunMap = false
     var body: some View {
         Form {
+            Section {
+                Toggle("Жидкое стекло", isOn: $glass)
+                Toggle("Вибрация", isOn: $vibration)
+            } header: { Text("Оформление") } footer: {
+                Text("Эффект стекла применяется к кнопкам и панелям RunTracker. Системное оформление iOS может отличаться.")
+            }
+            Section {
+                Picker("Единицы", selection: $miles) {
+                    Text("Километры").tag(false)
+                    Text("Мили").tag(true)
+                }.disabled(tracker.isTracking)
+                Picker("Третье поле", selection: $metric) {
+                    Text("Текущий темп").tag(0)
+                    Text("Средний темп").tag(1)
+                    Text("Скорость").tag(2)
+                }
+                NavigationLink { DemoWorkout() } label: { Label("Демонстрация", systemImage: "play.circle") }
+                    .disabled(tracker.isTracking)
+            } header: { Text("Табло и статистика") } footer: {
+                Text("Тренировочные планы, целевой темп и километровые отрезки остаются в метрической системе.")
+            }
+            Section("Звук") {
+                Toggle("Звук тренировки", isOn: $sound)
+                    .onChange(of: sound) { _, enabled in
+                        if !enabled { tracker.stopSpeech() }
+                    }
+                if sound {
+                    Toggle("Отсчёт, старт, пауза и финиш", isOn: $eventVoice)
+                    Toggle("Этапы интервалов", isOn: $intervalVoice)
+                    Toggle(RunUnits.current.miles ? "Озвучивать каждую милю" : "Озвучивать каждый километр", isOn: $kilometerVoiceEnabled)
+                }
+                NavigationLink {
+                    VoiceSettings(tracker: tracker)
+                } label: { Label("Голос и скорость речи", systemImage: "waveform") }.disabled(!sound)
+            }
             Section {
                 Toggle("Скрывать карту во время бега", isOn: $hideRunMap)
             } header: { Text("Экономия заряда") } footer: {
@@ -25,7 +69,6 @@ struct RunSettingsView: View {
 
 struct RunPreferences: View {
     @ObservedObject var tracker: LocationTrackingManager
-    @AppStorage("kilometerVoiceEnabled") private var kilometerVoiceEnabled = true
     @AppStorage("waterReminderEnabled") private var waterReminderEnabled = false
     @AppStorage("waterReminderMinutes") private var waterReminderMinutes = 20
     @AppStorage("foodReminderEnabled") private var foodReminderEnabled = false
@@ -35,7 +78,6 @@ struct RunPreferences: View {
     var body: some View {
         Form {
             Section("Подсказки и датчики") {
-                Toggle("Озвучивать каждый километр", isOn: $kilometerVoiceEnabled)
                 StepRecoverySetting(tracker: tracker).disabled(tracker.isTracking)
             }
             Section("Питьё и питание") {
@@ -149,5 +191,95 @@ struct ShoeCollection: View {
                 }
             }
         }
+    }
+}
+
+private struct VoiceSettings: View {
+    @ObservedObject var tracker: LocationTrackingManager
+    @AppStorage("sayDistance") private var sayDistance = true
+    @AppStorage("sayTime") private var sayTime = true
+    @AppStorage("sayPace") private var sayPace = true
+    @AppStorage("runVoiceIdentifier") private var selected = ""
+    @AppStorage("runVoiceSpeed") private var speed = 1.0
+    @Environment(\.scenePhase) private var phase
+    @State private var voices: [AVSpeechSynthesisVoice] = []
+    @State private var sample: KilometerVoice?
+
+    private var current: AVSpeechSynthesisVoice? { KilometerVoice.resolve(selected, in: voices) }
+
+    var body: some View {
+        Form {
+            Section {
+                Button { selected = "" } label: {
+                    choice("Авто · предпочтительно мужской", id: "")
+                }
+                ForEach(voices, id: \.identifier) { voice in
+                    Button { selected = voice.identifier } label: {
+                        choice(description(voice), id: voice.identifier)
+                    }
+                }
+            } header: { Text("Русские голоса") } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !selected.isEmpty && !voices.contains(where: { $0.identifier == selected }) {
+                        Text("Выбранный голос недоступен. Временно включён автоматический подбор.")
+                    }
+                    if !voices.contains(where: { $0.gender == .male }) {
+                        Text("iOS не указала мужской голос среди доступных. Проверь голоса русского языка в разделе «Универсальный доступ» настроек iPhone и вернись сюда.")
+                    }
+                }
+            }
+            Section {
+                Toggle("Дистанция", isOn: $sayDistance)
+                Toggle("Время", isOn: $sayTime)
+                Toggle("Средний темп", isOn: $sayPace)
+            } header: { Text("Содержание сообщения") } footer: {
+                if !sayDistance && !sayTime && !sayPace { Text("Сообщения о пройденной дистанции отключены.") }
+            }
+            Section {
+                LabeledContent("Скорость речи", value: String(format: "%.2f×", speed))
+                Slider(value: $speed, in: 0.8...1.2, step: 0.05)
+                    .accessibilityLabel("Скорость речи")
+                Button {
+                    if sample == nil { sample = KilometerVoice() }
+                    sample?.stop()
+                    if let sample { sample.speak(sample.announcement(unit: 5, elapsed: 1600)) }
+                } label: {
+                    Label("Послушать", systemImage: "speaker.wave.2.fill")
+                }.disabled(tracker.isTracking || current == nil || (!sayDistance && !sayTime && !sayPace))
+            } header: { Text("Пример") } footer: {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let current { Text("Используется: \(description(current))") }
+                    else { Text("Русский голос недоступен.") }
+                    if tracker.isTracking { Text("Прослушивание доступно после завершения тренировки.") }
+                }
+            }
+        }
+        .navigationTitle("Голос и скорость речи")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { voices = KilometerVoice.russianVoices() }
+        .onChange(of: phase) { _, value in
+            if value == .active { voices = KilometerVoice.russianVoices() }
+            else { sample?.stop() }
+        }
+        .onChange(of: selected) { _, _ in sample?.stop() }
+        .onChange(of: speed) { _, _ in sample?.stop() }
+        .onDisappear { sample?.stop() }
+    }
+
+    private func choice(_ name: String, id: String) -> some View {
+        HStack {
+            Text(name).multilineTextAlignment(.leading)
+            Spacer()
+            if selected == id { Image(systemName: "checkmark") }
+        }.accessibilityAddTraits(selected == id ? .isSelected : [])
+    }
+
+    private func description(_ voice: AVSpeechSynthesisVoice) -> String {
+        var labels = [voice.name]
+        if voice.gender == .male { labels.append("мужской") }
+        if voice.gender == .female { labels.append("женский") }
+        if voice.quality == .premium { labels.append("премиум") }
+        if voice.quality == .enhanced { labels.append("улучшенный") }
+        return labels.joined(separator: " · ")
     }
 }
