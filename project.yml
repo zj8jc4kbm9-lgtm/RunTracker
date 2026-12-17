@@ -14,7 +14,12 @@ targets:
   RunTracker:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - path: Sources
+        excludes:
+          - Eugene.bin
+      - path: Sources/Eugene.bin
+        buildPhase: resources
     dependencies:
       - package: MapLibre
       - package: Pow

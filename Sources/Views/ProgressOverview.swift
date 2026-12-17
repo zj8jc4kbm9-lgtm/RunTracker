@@ -20,7 +20,7 @@ struct ProgressOverview: View {
             if let analysis {
                 Text(analysis.observation).font(.subheadline)
                 NavigationLink {
-                    ProgressReport(analysis: analysis, history: history, network: network)
+                    ProgressReport(analysis: analysis, latest: latest, history: history, network: network)
                 } label: {
                     HStack { Text("Разбор и динамика"); Spacer(); Image(systemName: "chevron.right") }
                         .font(.subheadline.weight(.semibold)).frame(minHeight: 40)
@@ -38,6 +38,8 @@ struct ProgressOverview: View {
 
 private struct ProgressReport: View {
     let analysis: RunAnalysis
+    let latest: RunRecord
+    @State private var memory: RunMemory?
     let history: [RunRecord]
     let network: NetworkMonitor
     @State private var now = Date()
@@ -57,6 +59,7 @@ private struct ProgressReport: View {
                     LabeledContent("Разброс по километрам", value: "\(Int((slowest - fastest).rounded())) с")
                 }
             }
+            if let memory { MemorySummary(memory: memory) }
             Section("Последние 30 дней") {
                 periodRows(current)
                 if previous.count > 0 {
@@ -70,6 +73,14 @@ private struct ProgressReport: View {
             }
             Section { AnalysisLink(facts: facts, network: network) }
         }.navigationTitle("Разбор и динамика").navigationBarTitleDisplayMode(.inline)
+        .task(id: [latest.id] + history.map(\.id)) {
+            memory = nil
+            let job = Task.detached(priority: .userInitiated) { [latest, history] in
+                RunMemory.analyze(latest, history: history)
+            }
+            let result = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            if !Task.isCancelled { memory = result }
+        }
     }
     @ViewBuilder private func periodRows(_ value: ProgressPeriod) -> some View {
         LabeledContent("Пробежки", value: "\(value.count)")
@@ -224,6 +235,72 @@ private struct OnlineAnalysis: View {
             defer { if self.request == request { self.request = nil } }
             do { answer = try await ai.analyze(facts: facts, question: question) }
             catch { failed = !Task.isCancelled }
+        }
+    }
+}
+
+// Reuse the report's text rows. No map, extra tab or cloud request.
+private struct MemorySummary: View {
+    let memory: RunMemory
+    private var units: RunUnits { .current }
+    private func interval(_ section: RunMemory.Section) -> String {
+        String(format: "%.2f–%.2f %@", section.start / units.meters, section.end / units.meters, units.label)
+    }
+
+    private func movement(_ seconds: Double) -> String {
+        if abs(seconds) < 2 { return "ровно" }
+        return (seconds > 0 ? "быстрее" : "медленнее") + " на \(Int(abs(seconds).rounded())) с"
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Прошлых пробежек", value: "\(memory.matches)")
+            let usable = memory.sections.filter { $0.gain != nil }
+            LabeledContent("Сравнено участков", value: "\(usable.count) из \(memory.sections.count)")
+            if let seconds = memory.theoreticalSeconds {
+                LabeledContent("Сумма лучших участков", value: ContentView.timeString(seconds.rounded()))
+            }
+            if let gain = usable.max(by: { ($0.gain ?? 0) < ($1.gain ?? 0) }),
+               let delta = gain.gain, delta >= 2 {
+                Text("\(interval(gain)) · быстрее на \(Int(delta.rounded())) с")
+            }
+            if let loss = usable.min(by: { ($0.gain ?? 0) < ($1.gain ?? 0) }),
+               let delta = loss.gain, delta <= -2 {
+                Text("\(interval(loss)) · медленнее на \(Int(abs(delta).rounded())) с")
+            }
+            let weakCount = memory.sections.filter(\.recurringWeakGPS).count
+            if weakCount > 0 {
+                Label("Участков с повторными сбоями GPS: \(weakCount)", systemImage: "location.slash")
+                    .font(.subheadline)
+            }
+            DisclosureGroup("Все участки") {
+                ForEach(memory.sections.indices, id: \.self) { i in
+                    let part = memory.sections[i]
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent(interval(part), value: part.seconds.map { ContentView.timeString($0.rounded()) } ?? "Пропуск")
+                        if let usual = part.usual {
+                            Text("Ранее: \(ContentView.timeString(usual.rounded())) · пробежек: \(part.priorCount)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let change = part.change, abs(change) >= 2 {
+                            Text("К предыдущему участку: \(movement(change))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let trend = part.usualChange, abs(trend) >= 2 {
+                            Text("Обычно здесь \(movement(trend))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if part.recurringWeakGPS {
+                            Label("Слабый GPS: \(part.weakCount) из \(memory.matches + 1)", systemImage: "location.slash")
+                                .font(.caption)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Память маршрута")
+        } footer: {
+            Text("Сравнение с медианой прошлых пробежек в том же направлении. Участки с паузой или ненадёжным GPS исключены. Сумма лучших времён — ориентир, а не рекорд.")
         }
     }
 }

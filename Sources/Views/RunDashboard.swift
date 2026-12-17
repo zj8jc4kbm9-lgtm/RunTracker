@@ -46,8 +46,12 @@ struct RunReadings: View {
                 Button { temporary = (choice + 1) % 3 } label: {
                     reading(title, value, size: 26, toggle: true)
                         .contentShape(Rectangle())
+                        .id(choice)
+                        .transition(reduceMotion ? .identity : .push(from: .bottom))
                 }
-                .buttonStyle(.plain)
+                .clipped()
+                .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: choice)
+                .buttonStyle(RunPressStyle())
                 .accessibilityLabel(choice == 2 ? "Скорость" : (choice == 1 ? "Средний темп" : "Текущий темп"))
                 .accessibilityValue(value)
                 .accessibilityHint("Переключить темп и скорость")
@@ -57,6 +61,7 @@ struct RunReadings: View {
                     if tracking {
                         ProgressView(value: min(1, max(0, meters / target)))
                             .tint(Color.runAccent)
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: meters)
                     }
                     Text(meters >= target ? "Цель достигнута" :
                          (tracking ? "Осталось " : "Цель ") + units.distance(target - meters))

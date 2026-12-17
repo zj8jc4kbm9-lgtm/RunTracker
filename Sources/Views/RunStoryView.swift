@@ -11,25 +11,34 @@ struct RunStoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let story {
-                if !story.moments.isEmpty || story.comparison != nil || story.record != nil {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("RUNSTORY", systemImage: "waveform.path.ecg")
-                            .font(.caption.bold()).tracking(2).foregroundStyle(Color.runAccent)
-                        if let record = story.record { Text(record).font(.headline) }
+                if story.previousBest != nil || story.record != nil || story.comparison != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let gain = story.routeGain, let best = story.previousBest {
+                            Label("Рекорд маршрута", systemImage: "arrow.up.right").font(.headline)
+                            Text("На \(gain) с быстрее прежнего рекорда · \(ContentView.timeString(best.rounded()))")
+                        } else {
+                            if let best = story.previousBest {
+                                LabeledContent("Лучшее время на маршруте", value: ContentView.timeString(best.rounded()))
+                                    .font(.headline)
+                            }
+                            if let comparison = story.comparison { Text(comparison) }
+                        }
+                        if let record = story.record { Text(record).font(.subheadline.bold()) }
+                    }.storyCard()
+                }
+                if let range = story.paceRange {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("Разброс темпа", value: "\(range.upperBound - range.lowerBound) с/км")
+                            .font(.headline)
+                        let fast = ContentView.paceString(Double(range.lowerBound))
+                        let slow = ContentView.paceString(Double(range.upperBound))
+                        Text("Полных км: \(story.splitCount) · от \(fast) до \(slow)")
                         ForEach(story.moments.indices, id: \.self) { i in
-                            Text(story.moments[i].text).font(.headline.monospacedDigit())
+                            Text(story.moments[i].text).monospacedDigit()
                         }
-                        if let comparison = story.comparison {
-                            Text(comparison).font(.subheadline)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(18).foregroundStyle(.white)
-                        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 22))
+                    }.storyCard()
                 }
-                if let award = RunAward.distances.last(where: { RunAward.first($0, in: history)?.id == run.id }) {
-                    MedalButton(meters: award, date: run.startedAt)
-                }
-                if story.hasBreak || run.recoveryNote != nil || story.complete {
+                if story.hasBreak || run.recoveryNote != nil || story.complete || !run.points.isEmpty {
                     DisclosureGroup {
                         if story.complete {
                             LabeledContent("GPS", value: String(format: "%.0f м", story.gps))
@@ -41,9 +50,12 @@ struct RunStoryView: View {
                         }
                         if story.gaps > 0 { Text("Пропуски без оценки: \(story.gaps)") }
                         LabeledContent("Точек GPS", value: "\(run.points.count)")
+                        if story.hasBreak || story.poorSignal {
+                            Text("В анализ темпа входят только полные километры без разрывов. Рекорд всего маршрута не рассчитывался.")
+                        }
                     } label: {
-                        Label(run.recoveryNote ?? "Данные GPS", systemImage: "location")
-                    }.font(.footnote).tint(.primary)
+                        Label(story.gpsTitle, systemImage: "location").font(.subheadline.bold())
+                    }.font(.footnote).tint(.primary).storyCard()
                 }
             }
             ViewThatFits(in: .horizontal) {
@@ -51,7 +63,7 @@ struct RunStoryView: View {
                 VStack { actions }
             }
         }
-        .task(id: run.id) {
+        .task(id: [run.id] + history.map(\.id)) {
             let job = Task.detached(priority: .userInitiated) { [run, history] in
                 RunStory(run: run, history: history)
             }
@@ -74,5 +86,15 @@ struct RunStoryView: View {
         Button { sharing = true } label: {
             Label("Поделиться", systemImage: "square.and.arrow.up").fixedSize().frame(maxWidth: .infinity, minHeight: 34)
         }.buttonStyle(.bordered).tint(.primary)
+    }
+}
+
+private extension View {
+    func storyCard() -> some View {
+        font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
+            .transition(.opacity.combined(with: .offset(y: 7)))
     }
 }

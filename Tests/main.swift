@@ -445,10 +445,60 @@ do {
     let old = example(-1, 630, offset: 0.00005)
     let past = [example(-2, 680), old, example(-1, 500, reverse: true), example(-1, 640, offset: 0.01),
                 example(-1, 650, source: .steps), current, example(1, 480)]
+    let memory = RunMemory.analyze(current, history: past)!
+    precondition(memory.matches == 3 && memory.sections.count == 4)
+    precondition(memory.sections[1].priorCount == 2 && abs((memory.sections[1].usual ?? 0) - 163.75) < 0.001)
+    precondition(abs((memory.sections[1].gain ?? 0) - 13.75) < 0.001 && memory.sections[1].seconds == 150)
+    precondition(memory.theoreticalSeconds == 600)
+    precondition(RunMemory.analyze(current, history: [current, example(1, 420)]) == nil)
+    precondition(RunMemory.analyze(current, history: [example(-1, 590, reverse: true)]) == nil)
+    precondition(RunMemory.analyze(current, history: [example(-1, 590, offset: 0.0004)]) == nil)
+    let paused = example(0, 600, source: .resume)
+    let pauseMemory = RunMemory.analyze(paused, history: [old, old, example(-2, 650, source: .resume)])!
+    precondition(pauseMemory.matches == 2 && pauseMemory.theoreticalSeconds == nil)
+    precondition(!pauseMemory.sections[1].recurringWeakGPS && pauseMemory.sections[1].seconds == nil)
+    let weakRun = example(0, 600, source: .steps)
+    let weakMemory = RunMemory.analyze(weakRun, history: [old, example(-3, 680, source: .straight)])!
+    precondition(weakMemory.sections[1].recurringWeakGPS && weakMemory.sections[1].weakCount == 2)
+    precondition(weakMemory.sections.filter { $0.seconds != nil }.count == 3)
+    precondition(weakMemory.theoreticalSeconds == nil)
+    precondition(weakRun.measuredSplits.map(\.kilometer) == [2])
+    // Different sample counts on the same road must still compare the same places.
+    var sparsePoints = [RoutePoint]()
+    for i in stride(from: 0, through: 100, by: 2) {
+        var point = old.points[i]
+        point.distanceFromPreviousMeters = i == 0 ? 0 : 40
+        sparsePoints.append(point)
+    }
+    let sparse = RunRecord(id: UUID(), startedAt: old.startedAt, duration: 630,
+                           distanceMeters: 2000, points: sparsePoints)
+    precondition(RunMemory.analyze(current, history: [sparse])?.matches == 1)
+    // A faster opening and slower finish should combine with a different previous effort.
+    var unevenPoints = old.points
+    for i in unevenPoints.indices {
+        unevenPoints[i].elapsedSeconds = i <= 50 ? Double(i) * 5 : 250 + Double(i - 50) * 8
+    }
+    let uneven = RunRecord(id: UUID(), startedAt: old.startedAt, duration: 650,
+                           distanceMeters: 2000, points: unevenPoints)
+    let mixed = RunMemory.analyze(current, history: [uneven])!
+    precondition(mixed.sections.first?.gain == -25 && mixed.sections.last?.gain == 50)
+    precondition(mixed.theoreticalSeconds == 550)
+    let slowerFinish = RunMemory.analyze(uneven, history: [example(-2, 650)])!
+    precondition(slowerFinish.sections[2].change == -75)
+    precondition(weakMemory.sections[2].change == nil)
+    var crossing = current.points
+    crossing[50].source = .straight
+    crossing[50].distanceFromPreviousMeters = 30
+    crossing[51].distanceFromPreviousMeters = 10
+    let across = RunRecord(id: UUID(), startedAt: today, duration: 600, distanceMeters: 2000, points: crossing)
+    precondition(across.measuredSplits.isEmpty)
+    let acrossMemory = RunMemory.analyze(across, history: [old])!
+    precondition(acrossMemory.sections.map { $0.seconds != nil } == [true, false, false, true])
+    print("PASS: route memory, direction, median, GPS recurrence, pauses and theoretical time")
     let analysis = RunAnalysis(current)
     precondition(analysis.continuous && analysis.splits.count == 2 && analysis.pace == 300)
-    precondition(RunAnalysis(example(0, 600, source: .steps)).splits.isEmpty)
-    precondition(RunAnalysis(example(0, 600, source: .resume)).splits.isEmpty)
+    precondition(RunAnalysis(example(0, 600, source: .steps)).splits.count == 1)
+    precondition(RunAnalysis(example(0, 600, source: .resume)).splits.count == 1)
     precondition(!analysis.facts.contains(current.id.uuidString))
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -460,11 +510,20 @@ do {
     precondition(RunStory(run: current, history: [old]).record != nil)
     precondition(story.record == nil)
     precondition(story.repeats == 2 && story.paceGain == 15)
+    precondition(story.routeGain == 30 && story.previousBest == 630)
+    precondition(story.paceRange == (300...300) && story.splitCount == 2)
+    precondition(story.recoveredPercent == 0)
+    precondition(RunStory(run: current, history: []).routeGain == nil)
+    precondition(RunStory(run: current, history: [old, example(-2, 580)]).routeGain == nil)
+    precondition(RunStory(run: current, history: [example(-2, 660, reverse: true)]).routeGain == nil)
+    precondition(RunStory(run: current, history: [example(-1, 650, offset: 0.0003)]).routeGain == nil)
     precondition(story.gps == 2000 && story.complete && story.moments.count == 1)
     for source in [SegmentSource.steps, .straight, .missing, .resume] {
         let broken = example(0, 600, source: source)
         let result = RunStory(run: broken, history: past)
         precondition(result.hasBreak && result.comparison == nil && result.moments.isEmpty)
+        precondition(result.routeGain == nil && result.paceRange == nil)
+        if source == .steps || source == .straight { precondition(result.recoveredPercent == 1) }
         precondition(broken.points.recordedLines.count == 2)
         if source == .steps { precondition(result.steps == 20 && result.gps == 1980) }
         if source == .straight { precondition(result.straight == 20) }
@@ -499,4 +558,85 @@ do {
     run.shoe = RunningShoe(id: UUID(), name: " ", initialKm: -1)
     precondition(!run.isValidForImport)
     print("PASS: shoes, legacy history, backup, reassignment and deletion")
+}
+
+do {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    cal.firstWeekday = 2
+    let monday = cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9))!
+    let run = RunRecord(id: UUID(), startedAt: monday, duration: 1800, distanceMeters: 5000, points: [])
+    func notices(_ runs: [RunRecord], hours: Int = 1, goal: Double = 9, miles: Bool = false) -> [RunNotice] {
+        RunNotice.plan(runs: runs, now: monday.addingTimeInterval(Double(hours) * 3600),
+                       calendar: cal, goalKM: goal, miles: miles)
+    }
+    precondition(notices([]).isEmpty && notices([run], hours: -1).isEmpty)
+    let all = notices([run])
+    precondition(all.count == 3)
+    precondition(all.first { $0.kind == .summary }?.date == monday.addingTimeInterval(155 * 3600))
+    precondition(all.first { $0.kind == .goal }?.body.contains("4 км") == true)
+    precondition(all.first { $0.kind == .inactivity }?.date == monday.addingTimeInterval(122 * 3600))
+    precondition(notices([run], goal: 5).count == 2)
+    precondition(notices([run], miles: true).first { $0.kind == .summary }?.body.contains(" ми") == true)
+    precondition(notices([run], hours: 105).count == 2)
+    precondition(notices([run], hours: 123).count == 1)
+    precondition(notices([run], hours: 156).isEmpty)
+    precondition(notices([run], hours: 168).isEmpty)
+    print("PASS: local reminders, weekly totals, deadlines and completed goals")
+}
+
+do {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("runs.json")
+    let run = RunRecord(id: UUID(), startedAt: today, duration: 60, distanceMeters: 200, points: [
+        RoutePoint(location: CLLocation(latitude: 50, longitude: 10), elapsedSeconds: 0, distanceFromPreviousMeters: 0),
+        RoutePoint(location: CLLocation(latitude: 50.0018, longitude: 10), elapsedSeconds: 60, distanceFromPreviousMeters: 200)
+    ])
+    func apply(_ change: RunDatabase.Change, _ snapshot: [RunRecord]? = nil) throws -> [RunRecord] {
+        try RunDatabase(legacy: file).apply(change, snapshot: snapshot)
+    }
+    try Data("broken".utf8).write(to: file)
+    do {
+        _ = try apply(.load)
+        preconditionFailure("Damaged JSON was accepted")
+    } catch { }
+    let original = try JSONEncoder().encode([run])
+    try original.write(to: file)
+    let saved = try apply(.load)
+    precondition(saved.count == 1 && saved.first?.points.last?.latitude == 50.0018)
+    let shoe = RunningShoe(id: UUID(), name: "Test", initialKm: 15)
+    let edited = try apply(.shoe(run.id, shoe), saved)
+    let duplicate = try apply(.insert([run]), edited)
+    precondition(duplicate.count == 1 && duplicate.first?.shoe == shoe)
+    let valid = RunRecord(id: UUID(), startedAt: today, duration: 25, distanceMeters: 90, points: [])
+    let broken = RunRecord(id: UUID(), startedAt: today, duration: -1, distanceMeters: 0, points: [])
+    do {
+        _ = try apply(.insert([valid, broken]), duplicate)
+        preconditionFailure("Partial import was accepted")
+    } catch { }
+    let restored = try apply(.load)
+    precondition(restored.count == 1 && restored.first?.shoe == shoe)
+    _ = try apply(.remove([run.id]), restored)
+    let empty = try apply(.load)
+    let untouched = try Data(contentsOf: file)
+    precondition(empty.isEmpty && untouched == original)
+    print("PASS: SQLite migration, retry, rollback, shoes, duplicate import and deletion")
+}
+
+do {
+    let bank = try Data(contentsOf: URL(fileURLWithPath: "Sources/Eugene.bin"))
+    let end = 4 + bank.prefix(4).reversed().reduce(0) { $0 * 256 + Int($1) }
+    let index = try JSONDecoder().decode([String: [Int]].self, from: bank.subdata(in: 4..<end))
+    let keys = Set(index.keys)
+    for phrase in ["Тренировка началась.", "Тренировка приостановлена.", "Продолжаем тренировку.",
+                   "Тренировка завершена. Общее время — 1 час 21 минута 2 секунды. Дистанция — 5 километров 123 метра.",
+                   "Средний темп: 4 минуты 54 секунды на километр.", "Дистанция: 2 мили.",
+                   "Через десять секунд — быстрый отрезок 3", "Восстановление 3. 30 секунд",
+                   "Темп медленнее заданного на 25 секунд на километр"] {
+        guard let words = RunVoiceBank.words(phrase, keys: keys), !words.isEmpty, words.allSatisfy({ keys.contains($0) })
+        else { fatalError("Missing embedded voice clip for \(phrase)") }
+    }
+    print("PASS: offline speech routing and Russian number forms")
 }

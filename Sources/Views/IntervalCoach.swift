@@ -1,14 +1,47 @@
 import SwiftUI
 import Pow
 
+struct RunOption: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let title: String
+    let icon: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .contentTransition(.opacity)
+                .animation(reduced ? nil : .smooth(duration: 0.23), value: value)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        .contentShape(Rectangle())
+    }
+}
+
 struct IntervalCoach: View {
     @Binding var plan: IntervalPlan
     let elapsed: Double
     let tracking: Bool
+    var compact = false
     @State private var editing = false
     @State private var draft = IntervalPlan()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        Group {
+            if compact {
+                Button { draft = plan; editing = true } label: {
+                    RunOption(title: "Интервалы", icon: "timer",
+                              value: plan.enabled ? "\(plan.repetitions) × \(ContentView.timeString(Double(plan.effort)))" : "Выключены")
+                }.buttonStyle(RunPressStyle())
+            } else { details }
+        }
+        .sheet(isPresented: $editing) { editor }
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Интервалы", systemImage: "timer").font(.headline)
@@ -46,21 +79,22 @@ struct IntervalCoach: View {
                 }
             }
         }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-        .sheet(isPresented: $editing) {
-            NavigationStack {
-                Form {
-                    Toggle("Интервальная тренировка", isOn: $draft.enabled)
-                    Section("Продолжительность") {
-                        Stepper("Разминка: \(draft.warmup / 60) мин", value: $draft.warmup, in: 0...1800, step: 60)
-                        Stepper("Быстрый отрезок: \(draft.effort) с", value: $draft.effort, in: 15...1800, step: 15)
-                        Stepper("Восстановление: \(draft.recovery) с", value: $draft.recovery, in: 15...900, step: 15)
-                        Stepper("Повторы: \(draft.repetitions)", value: $draft.repetitions, in: 1...40)
-                        Stepper("Заминка: \(draft.cooldown / 60) мин", value: $draft.cooldown, in: 0...1800, step: 60)
-                    }
-                }.navigationTitle("Интервалы").toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Отмена") { editing = false } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { plan = draft; editing = false } }
+    }
+
+    private var editor: some View {
+        NavigationStack {
+            Form {
+                Toggle("Интервальная тренировка", isOn: $draft.enabled)
+                Section("Продолжительность") {
+                    Stepper("Разминка: \(draft.warmup / 60) мин", value: $draft.warmup, in: 0...1800, step: 60)
+                    Stepper("Быстрый отрезок: \(draft.effort) с", value: $draft.effort, in: 15...1800, step: 15)
+                    Stepper("Восстановление: \(draft.recovery) с", value: $draft.recovery, in: 15...900, step: 15)
+                    Stepper("Повторы: \(draft.repetitions)", value: $draft.repetitions, in: 1...40)
+                    Stepper("Заминка: \(draft.cooldown / 60) мин", value: $draft.cooldown, in: 0...1800, step: 60)
                 }
+            }.navigationTitle("Интервалы").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { editing = false } }
+                ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { plan = draft; editing = false } }
             }
         }
     }

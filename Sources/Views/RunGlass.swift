@@ -58,55 +58,66 @@ struct RunFinishPresentation: View {
     let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var progress: CGFloat = 0
-    @State private var reveal = false
-    @State private var celebrate = 0
+    private var units: RunUnits { .current }
     var body: some View {
         ScrollView {
-            VStack(spacing: 22) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 62, weight: .light))
-                    .foregroundStyle(Color.runAccent)
-                    .changeEffect(.spray { Image(systemName: "sparkle").foregroundStyle(Color.runAccent) }, value: celebrate, isEnabled: !reduceMotion)
+            VStack(spacing: 14) {
                 Text("Тренировка завершена").font(.title2.bold())
-                routeDrawing
-                    .frame(height: 230)
-                    .padding(18)
-                    .background(Color.black, in: RoundedRectangle(cornerRadius: 28))
-                VStack(spacing: 7) {
-                    Text("РАССТОЯНИЕ").font(.caption.weight(.bold)).tracking(3).foregroundStyle(.secondary)
-                    Text(String(format: "%.2f", run.distanceMeters / RunUnits.current.meters * Double(progress)))
-                        .font(.system(size: 68, weight: .heavy, design: .rounded)).monospacedDigit()
-                        .contentTransition(.numericText())
-                    Text(RunUnits.current.label).font(.headline).foregroundStyle(.secondary)
+                VStack(spacing: 12) {
+                    if run.points.count > 1 {
+                        routeDrawing.frame(height: 145)
+                        Divider().overlay(.white.opacity(0.2))
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            distance
+                            Spacer(minLength: 0)
+                            metrics
+                        }.fixedSize(horizontal: true, vertical: false)
+                        VStack(spacing: 12) {
+                            distance
+                            metrics
+                        }
+                    }
                 }
-                if reveal {
-                    HStack(spacing: 20) {
-                        result("Время", ContentView.timeString(run.duration))
-                        result("Темп", ContentView.paceString(RunUnits.current.pace(run.averagePaceSecondsPerKilometer)) + " /" + RunUnits.current.label)
-                    }.transition(.movingParts.blur)
-                }
+                .frame(maxWidth: .infinity).padding(16)
+                .foregroundStyle(.white)
+                .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 24))
                 RunStoryView(run: run, history: history)
                 Button(action: close) {
                     Text("Готово").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
                 }.modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
-            }.padding(24)
+            }.padding(18)
         }
-        .task {
-            if reduceMotion { progress = 1; reveal = true; return }
+        .task(id: run.id) {
+            if reduceMotion { progress = 1; return }
             withAnimation(.easeInOut(duration: 1.15)) { progress = 1 }
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.8)) { reveal = true }
-            celebrate += 1
         }
     }
-    private func result(_ title: String, _ value: String) -> some View {
-        VStack(spacing: 6) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.7)
-        }.frame(maxWidth: .infinity).padding(12)
-        .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 20))
+
+    private var distance: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text((run.distanceMeters / units.meters * Double(progress)).formatted(.number.precision(.fractionLength(2))))
+                .font(.system(size: 40, weight: .heavy, design: .rounded)).monospacedDigit()
+                .contentTransition(.numericText())
+            Text(units.label).font(.subheadline)
+        }.accessibilityElement(children: .combine)
     }
+
+    private var metrics: some View {
+        HStack(spacing: 14) {
+            result("Время", ContentView.timeString(run.duration))
+            result("Темп", ContentView.paceString(units.pace(run.averagePaceSecondsPerKilometer)) + " /" + units.label)
+        }
+    }
+
+    private func result(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.headline.monospacedDigit()).minimumScaleFactor(0.7)
+            Text(title).font(.caption).foregroundStyle(.white.opacity(0.75))
+        }.accessibilityElement(children: .combine)
+    }
+
     private var routeDrawing: some View {
         GeometryReader { geo in
             let lat = run.points.map(\.latitude)
@@ -117,18 +128,27 @@ struct RunFinishPresentation: View {
             let dx = max(0.000001, ((lon.max() ?? 0) - minLon) * cosine)
             let dy = max(0.000001, (lat.max() ?? 0) - minLat)
             let scale = min(Double(geo.size.width - 24) / dx, Double(geo.size.height - 24) / dy)
+            let position: (RoutePoint) -> CGPoint = { point in
+                let x = (point.longitude - minLon) * cosine * scale + (Double(geo.size.width) - dx * scale) / 2
+                let y = Double(geo.size.height) - ((point.latitude - minLat) * scale + (Double(geo.size.height) - dy * scale) / 2)
+                return CGPoint(x: x, y: y)
+            }
             let path = Path { p in
                 for (i, point) in run.points.enumerated() {
-                    let x = (point.longitude - minLon) * cosine * scale + (Double(geo.size.width) - dx * scale) / 2
-                    let y = Double(geo.size.height) - ((point.latitude - minLat) * scale + (Double(geo.size.height) - dy * scale) / 2)
-                    if i == 0 || point.source != nil { p.move(to: CGPoint(x: x, y: y)) }
-                    else { p.addLine(to: CGPoint(x: x, y: y)) }
+                    let location = position(point)
+                    if i == 0 || point.source != nil { p.move(to: location) }
+                    else { p.addLine(to: location) }
                 }
             }
             ZStack {
                 path.stroke(Color.runAccent.opacity(0.13), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
                 path.trim(from: 0, to: progress).stroke(Color.runAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                if run.points.count < 2 { Image(systemName: "figure.run").font(.system(size: 54)).foregroundStyle(Color.runAccent) }
+                if let first = run.points.first, let last = run.points.last {
+                    Circle().fill(.white).frame(width: 13, height: 13).position(position(first))
+                    Circle().fill(Color.runAccent).frame(width: 9, height: 9).position(position(last))
+                        .opacity(Double(progress))
+                }
+
             }
         }
     }

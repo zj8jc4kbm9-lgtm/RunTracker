@@ -92,7 +92,9 @@ struct TrainingInsights: View {
                         .stroke(Color.runAccent, style: StrokeStyle(lineWidth: 9, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: fraction)
-                    Text("\(progressPercent)%")
+                    Text("\(visible || reduceMotion ? progressPercent : 0)%")
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.55), value: progressPercent)
                         .font(.title3.bold().monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.5)
                         .padding(9)
@@ -112,7 +114,7 @@ struct TrainingInsights: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RunPressStyle())
         .accessibilityLabel("Цель на неделю")
         .accessibilityValue("\(display(total)) из \(display(goal)) \(units.label), \(progressPercent)%")
         .accessibilityHint("Изменить недельную цель")
@@ -120,6 +122,8 @@ struct TrainingInsights: View {
 
     @ViewBuilder private var distance: some View {
         Text(display(total))
+            .contentTransition(.numericText())
+            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: total)
             .font(.system(size: 34, weight: .bold, design: .rounded))
             .monospacedDigit()
             .lineLimit(1)

@@ -128,8 +128,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activeSegmentStartedAt = nil
         isPaused = true
         motion.stop()
-        if isFinishing { voice.stop() }
-        else { voice.event("Тренировка приостановлена.") }
+        voice.stop()
+        if !isFinishing { voice.event("Тренировка приостановлена.") }
 
         locationManager.stopUpdatingLocation()
         saveCheckpoint()
@@ -156,7 +156,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         updateLiveActivity(force: true)
     }
 
-    func finish(shoe: RunningShoe? = nil, save: (RunRecord) -> Bool) async -> RunRecord? {
+    func finish(shoe: RunningShoe? = nil, save: @MainActor (RunRecord) async -> Bool) async -> RunRecord? {
         guard isTracking, !isFinishing else { return nil }
         isFinishing = true
         defer { isFinishing = false }
@@ -187,7 +187,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             shoe: shoe
         )
 
-        guard save(record) else {
+        guard await save(record) else {
             accumulatedSeconds = elapsedSeconds
             activeSegmentStartedAt = nil
             isPaused = true
@@ -280,7 +280,9 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             let delta = Int(pace.rounded()) - target
             if abs(delta) > 15 {
                 lastPacePrompt = elapsedSeconds
-                voice.speak(delta > 0 ? "Темп медленнее заданного на \(delta) секунд на километр" : "Темп быстрее заданного на \(-delta) секунд на километр")
+                let unit = RunVoiceBank.form(abs(delta), ["секунда", "секунды", "секунд"])
+                let direction = delta > 0 ? "медленнее" : "быстрее"
+                voice.speak("Темп \(direction) заданного на \(abs(delta)) \(unit) на километр")
             }
         }
     }

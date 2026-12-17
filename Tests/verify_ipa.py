@@ -1,5 +1,6 @@
 """Validate packaged iPhone resources, metadata and executable headers."""
 import hashlib
+import json
 import pathlib
 import plistlib
 import struct
@@ -34,6 +35,16 @@ with zipfile.ZipFile(path) as z:
             assert primary["CFBundleIconName"] == "AppIcon"
             assert any(n.startswith(app + "AppIcon") and n.endswith(".png") for n in z.namelist())
             assert z.getinfo(app + "Assets.car").file_size > 10000
+            assert z.getinfo(app + "default.metallib").file_size > 0
+            bank = z.read(app + "Eugene.bin")
+            assert bank == pathlib.Path("Sources/Eugene.bin").read_bytes()
+            start = 4 + struct.unpack_from("<I", bank)[0]
+            clips = json.loads(bank[4:start])
+            assert len(clips) >= 322
+            assert {"три", "два", "один", "тренировка началась", "тренировка завершена"} <= clips.keys()
+            for offset, size in clips.values():
+                assert offset >= 0 and size > 0 and size % 2 == 0 and start + offset + size <= len(bank)
+            print("Verified offline speech clips", len(clips))
         else:
             assert info["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension"
         print(identifier, info["CFBundleShortVersionString"], info["CFBundleVersion"], "arm64", len(binary))

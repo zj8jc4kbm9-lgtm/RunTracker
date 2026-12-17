@@ -36,6 +36,11 @@ struct RunSettingsView: View {
             } header: { Text("Табло и статистика") } footer: {
                 Text("Тренировочные планы, целевой темп и километровые отрезки остаются в метрической системе.")
             }
+            Section {
+                NavigationLink { ReminderSettings(store: store, tracker: tracker) } label: {
+                    Label("Уведомления", systemImage: "bell")
+                }
+            }
             Section("Звук") {
                 Toggle("Звук тренировки", isOn: $sound)
                     .onChange(of: sound) { _, enabled in
@@ -48,7 +53,7 @@ struct RunSettingsView: View {
                 }
                 NavigationLink {
                     VoiceSettings(tracker: tracker)
-                } label: { Label("Голос и скорость речи", systemImage: "waveform") }.disabled(!sound)
+                } label: { Label("Голос и скорость речи", systemImage: "waveform") }
             }
             Section {
                 Toggle("Скрывать карту во время бега", isOn: $hideRunMap)
@@ -203,6 +208,7 @@ private struct VoiceSettings: View {
     @AppStorage("runVoiceSpeed") private var speed = 1.0
     @Environment(\.scenePhase) private var phase
     @State private var voices: [AVSpeechSynthesisVoice] = []
+    @AppStorage("runSound") private var sound = true
     @State private var sample: KilometerVoice?
 
     private var current: AVSpeechSynthesisVoice? { KilometerVoice.resolve(selected, in: voices) }
@@ -210,8 +216,28 @@ private struct VoiceSettings: View {
     var body: some View {
         Form {
             Section {
+                if selected.isEmpty { Text("Евгений · низкий мужской").font(.headline) }
+                else if let current { Text(description(current)).font(.headline) }
+                else { Text("Русский голос недоступен.") }
+                LabeledContent("Скорость речи", value: String(format: "%.2f×", speed))
+                Slider(value: $speed, in: 0.8...1.2, step: 0.05)
+                    .accessibilityLabel("Скорость речи")
+                Button {
+                    if sample == nil { sample = KilometerVoice() }
+                    sample?.stop()
+                    if let sample { sample.speak("Тренировка началась. Дистанция: 1 километр. Время: 5 минут.") }
+                } label: {
+                    Label("Послушать", systemImage: "speaker.wave.2.fill")
+                }.disabled(tracker.isTracking || (!selected.isEmpty && current == nil) || !sound)
+            } header: { Text("Сейчас звучит") } footer: {
+                VStack(alignment: .leading, spacing: 5) {
+                    if !sound { Text("Для прослушивания включи звук тренировки.") }
+                    if tracker.isTracking { Text("Прослушивание доступно после завершения тренировки.") }
+                }
+            }
+            Section {
                 Button { selected = "" } label: {
-                    choice("Авто · предпочтительно мужской", id: "")
+                    choice("Евгений · низкий мужской · офлайн", id: "")
                 }
                 ForEach(voices, id: \.identifier) { voice in
                     Button { selected = voice.identifier } label: {
@@ -223,9 +249,7 @@ private struct VoiceSettings: View {
                     if !selected.isEmpty && !voices.contains(where: { $0.identifier == selected }) {
                         Text("Выбранный голос недоступен. Временно включён автоматический подбор.")
                     }
-                    if !voices.contains(where: { $0.gender == .male }) {
-                        Text("iOS не указала мужской голос среди доступных. Проверь голоса русского языка в разделе «Универсальный доступ» настроек iPhone и вернись сюда.")
-                    }
+                    Text("Евгений работает офлайн. Записи созданы с помощью Silero TTS (v5_3_ru, CC BY-NC 4.0). Остальные голоса предоставляет iOS.")
                 }
             }
             Section {
@@ -234,24 +258,6 @@ private struct VoiceSettings: View {
                 Toggle("Средний темп", isOn: $sayPace)
             } header: { Text("Содержание сообщения") } footer: {
                 if !sayDistance && !sayTime && !sayPace { Text("Сообщения о пройденной дистанции отключены.") }
-            }
-            Section {
-                LabeledContent("Скорость речи", value: String(format: "%.2f×", speed))
-                Slider(value: $speed, in: 0.8...1.2, step: 0.05)
-                    .accessibilityLabel("Скорость речи")
-                Button {
-                    if sample == nil { sample = KilometerVoice() }
-                    sample?.stop()
-                    if let sample { sample.speak(sample.announcement(unit: 5, elapsed: 1600)) }
-                } label: {
-                    Label("Послушать", systemImage: "speaker.wave.2.fill")
-                }.disabled(tracker.isTracking || current == nil || (!sayDistance && !sayTime && !sayPace))
-            } header: { Text("Пример") } footer: {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let current { Text("Используется: \(description(current))") }
-                    else { Text("Русский голос недоступен.") }
-                    if tracker.isTracking { Text("Прослушивание доступно после завершения тренировки.") }
-                }
             }
         }
         .navigationTitle("Голос и скорость речи")
@@ -276,7 +282,7 @@ private struct VoiceSettings: View {
 
     private func description(_ voice: AVSpeechSynthesisVoice) -> String {
         var labels = [voice.name]
-        if voice.gender == .male { labels.append("мужской") }
+        if KilometerVoice.isMale(voice) { labels.append("мужской") }
         if voice.gender == .female { labels.append("женский") }
         if voice.quality == .premium { labels.append("премиум") }
         if voice.quality == .enhanced { labels.append("улучшенный") }

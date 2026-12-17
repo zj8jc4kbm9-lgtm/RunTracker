@@ -8,6 +8,24 @@ struct RunStory: Sendable {
     }
     var moments: [Moment] = []
     var record: String?
+    var previousBest: Double?
+    var routeGain: Int?
+    var paceRange: ClosedRange<Int>?
+    var splitCount = 0
+    var recoveredPercent: Int? {
+        let total = gps + steps + straight
+        guard complete, total > 0 else { return nil }
+        return Int(((steps + straight) / total * 100).rounded())
+    }
+    var gpsTitle: String {
+        if gaps > 0 { return "GPS · пропуски без оценки: \(gaps)" }
+        guard let percent = recoveredPercent else { return "GPS · недостаточно данных" }
+        if steps + straight > 0 {
+            return percent == 0 ? "GPS · восстановлено менее 1%" : "GPS · восстановлено ≈ \(percent)%"
+        }
+        if poorSignal { return "GPS · есть неточные участки" }
+        return hasBreak ? "GPS · запись с паузами" : "GPS · без пропусков"
+    }
     var repeats = 0
     var paceGain: Int?
     var gps = 0.0
@@ -15,6 +33,7 @@ struct RunStory: Sendable {
     var straight = 0.0
     var gaps = 0
     var hasBreak = false
+    var poorSignal = false
     var complete = false
 
     init(run: RunRecord, history: [RunRecord]) {
@@ -26,6 +45,7 @@ struct RunStory: Sendable {
         for point in run.points {
             let meters = point.distanceFromPreviousMeters ?? 0
             if point.source != nil { hasBreak = true }
+            if point.horizontalAccuracy > 25 || meters > 80 { poorSignal = true }
             switch point.source {
             case .steps: steps += meters
             case .straight: straight += meters
@@ -35,21 +55,25 @@ struct RunStory: Sendable {
             }
         }
         complete = run.points.count > 1 && abs(gps + steps + straight - run.distanceMeters) < 1
-        guard complete, !hasBreak, run.duration > 0 else { return }
-        let splits = run.kilometerSplits
+        guard complete, run.duration > 0 else { return }
+        let splits = run.measuredSplits
         if splits.count >= 2, splits.allSatisfy({ $0.seconds > 0 }),
            let best = splits.min(by: { $0.seconds < $1.seconds }) {
+            splitCount = splits.count
             let seconds = Int(best.seconds.rounded())
+            let slowest = splits.map(\.seconds).max() ?? best.seconds
+            paceRange = seconds...Int(slowest.rounded())
             moments.append(Moment(meters: Double(best.kilometer) * 1000,
                                   text: String(format: "Быстрейший км · №%d за %d:%02d",
                                                best.kilometer, seconds / 60, seconds % 60)))
-            if let first = splits.first, let last = splits.last,
+            if !hasBreak, !poorSignal, let first = splits.first, let last = splits.last,
                first.seconds - last.seconds >= 5, best.kilometer != last.kilometer {
                 moments.append(Moment(meters: Double(last.kilometer) * 1000,
                                       text: "Последний полный км быстрее первого на \(Int((first.seconds - last.seconds).rounded())) с"))
             }
         }
-        // A first effort earns a medal. A record requires a previous measured effort.
+        guard !hasBreak, !poorSignal else { return }
+        // Records require a previous measured effort.
         if let threshold = RunAward.distances.last(where: { RunAward.threshold($0) <= gps }) {
             let target = RunAward.threshold(threshold)
             if let current = run.fastestTime(forDistanceMeters: target) {
@@ -72,11 +96,21 @@ struct RunStory: Sendable {
         for other in history where other.id != run.id && other.startedAt < run.startedAt &&
             other.duration > 0 && abs(other.distanceMeters - run.distanceMeters) <= run.distanceMeters * 0.03 {
             if Task.isCancelled { return }
-            guard let candidate = Self.signature(other) else { continue }
+            guard let candidate = Self.signature(other, sampleCount: path.count - 1) else { continue }
             let errors = zip(path, candidate).map { $0.0.distance(from: $0.1) }
             guard errors.allSatisfy({ $0 <= 65 }), errors.reduce(0, +) / Double(errors.count) <= 25 else { continue }
             repeats += 1
+            // A close shape is enough for comparison. Records require matching endpoints
+            // and length to avoid rewarding a shorter finish or a parallel street.
+            if abs(other.distanceMeters - run.distanceMeters) <= min(25, run.distanceMeters * 0.01),
+               (errors.first ?? .infinity) <= 15, (errors.last ?? .infinity) <= 15,
+               errors.allSatisfy({ $0 <= 35 }), errors.reduce(0, +) <= Double(errors.count) * 12 {
+                previousBest = min(previousBest ?? .infinity, other.duration)
+            }
             if previous == nil || other.startedAt > (previous?.startedAt ?? .distantPast) { previous = other }
+        }
+        if let previousBest, previousBest - run.duration >= 1 {
+            routeGain = Int((previousBest - run.duration).rounded())
         }
         if let prior = previous?.averagePaceSecondsPerKilometer {
             paceGain = Int((prior - pace).rounded())
@@ -90,10 +124,10 @@ struct RunStory: Sendable {
     }
 
     // Sample by travelled distance, independent of running speed and GPS frequency.
-    private static func signature(_ run: RunRecord) -> [CLLocation]? {
+    private static func signature(_ run: RunRecord, sampleCount: Int? = nil) -> [CLLocation]? {
         guard run.distanceMeters >= 500, run.trailingGapMeters == nil, run.points.count >= 12,
-              let start = run.points.first, run.points.allSatisfy({ $0.source == nil }) else { return nil }
-        let count = min(256, max(24, Int(run.distanceMeters / 50)))
+              let start = run.points.first, run.points.allSatisfy({ $0.source == nil && $0.horizontalAccuracy <= 25 }) else { return nil }
+        let count = sampleCount ?? min(256, max(24, Int(run.distanceMeters / 50)))
         var result = [CLLocation(latitude: start.latitude, longitude: start.longitude)]
         var total = 0.0
         for (a, b) in zip(run.points, run.points.dropFirst()) {
@@ -141,14 +175,16 @@ struct RunAnalysis {
         meters = run.distanceMeters
         seconds = run.duration
         continuous = run.hasPlaybackData && run.trailingGapMeters == nil &&
-            run.points.allSatisfy { $0.source == nil && $0.distanceFromPreviousMeters != nil } &&
+            run.points.allSatisfy { $0.source == nil && $0.horizontalAccuracy <= 25 && ($0.distanceFromPreviousMeters ?? .infinity) <= 80 } &&
             abs(run.points.reduce(0.0) { $0 + ($1.distanceFromPreviousMeters ?? 0) } - run.distanceMeters) < 1
-        let full = continuous ? run.kilometerSplits.map(\.seconds) : []
-        splits = full.allSatisfy { $0 > 0 } ? full : []
+        splits = run.measuredSplits.map(\.seconds)
     }
 
     var observation: String {
-        guard continuous else { return "Запись неполная или с паузами. Сравнение отрезков пропущено." }
+        guard continuous else {
+            if splits.isEmpty { return "Для сравнения нет полных километров без пауз или разрывов GPS." }
+            return "Для анализа использованы только полные километры без разрывов: \(splits.count)."
+        }
         guard splits.count >= 2, let first = splits.first, let last = splits.last else {
             return "Для сравнения начала и финиша нужны два полных километра."
         }

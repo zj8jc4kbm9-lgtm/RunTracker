@@ -9,78 +9,62 @@ final class RunStore: ObservableObject {
     @Published private(set) var canWrite = false
     private let fileURL: URL
 
+    @Published private(set) var loading = true
+    private var lastWrite: Task<Bool, Never>?
+
     init(fileURL: URL = URL.documentsDirectory.appendingPathComponent("runs.json")) {
         self.fileURL = fileURL
-        load()
+        enqueue(.load)
     }
 
-    @discardableResult
-    func add(_ run: RunRecord) -> Bool {
-        guard canWrite || load() else { return false }
-        if runs.contains(where: { $0.id == run.id }) { return true }
-        var updated = runs
-        updated.insert(run, at: 0)
-        return commit(updated)
+    func add(_ run: RunRecord) async -> Bool {
+        await enqueue(.insert([run])).value
     }
 
     func assign(_ shoe: RunningShoe?, to id: UUID) {
-        guard let index = runs.firstIndex(where: { $0.id == id }), shoe?.valid != false else { return }
-        var updated = runs
-        updated[index].shoe = shoe
-        _ = commit(updated)
+        guard shoe?.valid != false else { return }
+        enqueue(.shoe(id, shoe))
     }
 
     func delete(at offsets: IndexSet) {
         guard canWrite, offsets.allSatisfy({ runs.indices.contains($0) }) else { return }
-        var updated = runs
-        updated.remove(atOffsets: offsets)
-        _ = commit(updated)
+        // Capture stable IDs before a pending save changes the visible order.
+        enqueue(.remove(Set(offsets.map { runs[$0].id })))
     }
 
-    func mergeBackup(_ imported: [RunRecord]) -> Bool {
-        guard canWrite || load() else { return false }
-        guard imported.allSatisfy({ $0.isValidForImport }) else {
-            errorMessage = "Резервная копия содержит некорректные данные."
-            return false
-        }
-        var ids = Set(runs.map(\.id))
-        var updated = runs
-        for run in imported where ids.insert(run.id).inserted { updated.append(run) }
-        return commit(updated.sorted { $0.startedAt > $1.startedAt })
+    func mergeBackup(_ imported: [RunRecord]) async -> Bool {
+        await enqueue(.insert(imported)).value
     }
 
+    // Serialize the entire read/modify/publish cycle, even across actor suspension.
     @discardableResult
-    private func load() -> Bool {
-        do {
-            let saved = try RunFiles.read([RunRecord].self, from: fileURL) ?? []
-            guard saved.allSatisfy({ $0.isValidForImport }) else { throw CocoaError(.fileReadCorruptFile) }
-            runs = saved.sorted { $0.startedAt > $1.startedAt }
-            canWrite = true
-            errorMessage = nil
-            refreshWidget()
-            return true
-        } catch {
-            canWrite = false
-            errorMessage = "Не удалось прочитать историю. Исходный файл сохранён и защищён от перезаписи."
-            return false
+    private func enqueue(_ change: RunDatabase.Change) -> Task<Bool, Never> {
+        let previous = lastWrite
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            let snapshot = canWrite ? runs : nil
+            let url = fileURL
+            defer { loading = false }
+            do {
+                let updated = try await Task.detached(priority: .userInitiated) {
+                    try RunDatabase(legacy: url).apply(change, snapshot: snapshot)
+                }.value
+                canWrite = true
+                errorMessage = nil
+                runs = updated
+                refreshWidget()
+                return true
+            } catch {
+                if snapshot == nil {
+                    errorMessage = "Не удалось открыть историю. Исходные данные сохранены. \(error.localizedDescription)"
+                } else {
+                    errorMessage = "Изменения не сохранены. \(error.localizedDescription)"
+                }
+                return false
+            }
         }
-    }
-
-    private func commit(_ updated: [RunRecord]) -> Bool {
-        guard canWrite else {
-            errorMessage = "История недоступна. Сохранение заблокировано для защиты данных."
-            return false
-        }
-        do {
-            try RunFiles.write(updated, to: fileURL)
-            errorMessage = nil
-            runs = updated
-            refreshWidget()
-            return true
-        } catch {
-            errorMessage = "Не удалось сохранить тренировку: \(error.localizedDescription)"
-            return false
-        }
+        lastWrite = task
+        return task
     }
 
     func refreshWidget() {

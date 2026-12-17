@@ -13,8 +13,8 @@ workflows:
           cmp "$ICON" Sources/Assets.xcassets/RunTrackerMark.imageset/RunTrackerMark.png
           sips -g pixelWidth -g pixelHeight -g hasAlpha "$ICON"
           xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" \
-            Sources/Models/{DistanceFilter,StrideProfile,RunRefinement,EstimatedPath,PlannedRoute,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord,RunStory}.swift \
-            Sources/Services/{GPXExporter,RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
+            Sources/Models/{DistanceFilter,StrideProfile,RunRefinement,EstimatedPath,PlannedRoute,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord,RunStory,RunMemory}.swift \
+            Sources/Services/{GPXExporter,RouteGeometry,RunDatabase,RunVoiceBank,CoachAIManager,CoachLocalSession}.swift \
             Tests/main.swift -o "$CM_BUILD_DIR/plan-tests"
           "$CM_BUILD_DIR/plan-tests"
       - name: Generate Xcode project
