@@ -667,7 +667,7 @@ do {
     track.append(fix(310, 60))
     let work = progress.update(plan, elapsed: 315, meters: 1030, points: track)
     precondition(work.index == 1 && work.remaining == 45 && progress.warmupEnd == 300)
-    let checkpoint = ActiveRunSnapshot(startedAt: today, elapsedSeconds: 315, distanceMeters: 1030,
+    let checkpoint = ActiveRunSnapshot(workoutID: UUID(), startedAt: today, elapsedSeconds: 315, distanceMeters: 1030,
                                        points: track, intervalPlan: plan, intervalProgress: progress)
     let restored = try JSONDecoder().decode(ActiveRunSnapshot.self, from: JSONEncoder().encode(checkpoint))
     precondition(restored.isRestorable)
