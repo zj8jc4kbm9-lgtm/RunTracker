@@ -21,6 +21,9 @@ workflows:
         script: |
           set -e
           xcodebuild -version
+          if ! xcrun -sdk iphoneos metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
       - name: Build unsigned iPhone app
