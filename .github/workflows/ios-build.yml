@@ -22,7 +22,7 @@ jobs:
       - name: Run tracking and planner tests
         run: |
           xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" \
-            Sources/Models/{DistanceFilter,StrideProfile,RunRefinement,EstimatedPath,PlannedRoute,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord}.swift \
+            Sources/Models/{DistanceFilter,StrideProfile,RunRefinement,EstimatedPath,PlannedRoute,MapSelection,WeeklyGoal,TrainingPlanner,CoachEngine,IntervalPlan,RunRecord,RunStory}.swift \
             Sources/Services/{GPXExporter,RouteGeometry,CoachAIManager,CoachLocalSession}.swift \
             Tests/main.swift -o "$RUNNER_TEMP/plan-tests"
           "$RUNNER_TEMP/plan-tests"

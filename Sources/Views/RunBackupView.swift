@@ -18,6 +18,7 @@ struct RunBackupView: View {
                         exporting = true
                     } catch { message = error.localizedDescription }
                 }.modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)
+                .disabled(!store.canWrite || store.runs.isEmpty)
                 Button("Импорт") { importing = true }.modifier(RunGlassButton())
             }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }

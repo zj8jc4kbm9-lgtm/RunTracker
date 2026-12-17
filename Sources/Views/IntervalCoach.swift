@@ -59,7 +59,7 @@ struct IntervalCoach: View {
                     }
                 }.navigationTitle("Интервалы").toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Отмена") { editing = false } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { plan = draft; plan.save(); editing = false } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { plan = draft; editing = false } }
                 }
             }
         }

@@ -65,6 +65,26 @@ struct RunPlaybackSample {
     let pointIndex: Int
 }
 
+struct RunningShoe: Codable, Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let initialKm: Double
+
+    var valid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            name.count <= 100 && (0...100000).contains(initialKm)
+    }
+
+    func mileage(in runs: [RunRecord]) -> Double {
+        runs.reduce(initialKm) { $1.shoe?.id == id ? $0 + $1.distanceKilometers : $0 }
+    }
+
+    static func collection(_ saved: [RunningShoe], runs: [RunRecord]) -> [RunningShoe] {
+        var seen = Set<UUID>()
+        return (saved + runs.compactMap(\.shoe)).filter { $0.valid && seen.insert($0.id).inserted }
+    }
+}
+
 struct RunRecord: Codable, Identifiable {
     let id: UUID
     let startedAt: Date
@@ -75,13 +95,14 @@ struct RunRecord: Codable, Identifiable {
 
     var refinementMeters: Double? = nil
     var estimatedPaths: [EstimatedPath]? = nil
+    var shoe: RunningShoe? = nil
 
     // Check bounds before storing external JSON: even finite values can overflow
     // Int conversions or create an unbounded loop generating kilometre markers.
     var isValidForImport: Bool {
         let maximumDistance = 10_000_000.0
         let dateRange = Date.distantPast...Date.distantFuture
-        guard dateRange.contains(startedAt), (0...31_622_400).contains(duration),
+        guard shoe?.valid != false, dateRange.contains(startedAt), (0...31_622_400).contains(duration),
               (0...maximumDistance).contains(distanceMeters),
               (0...maximumDistance).contains(trailingGapMeters ?? 0),
               abs(refinementMeters ?? 0) <= maximumDistance else { return false }
@@ -317,4 +338,15 @@ struct ActiveRunSnapshot: Codable {
     var plannedPath: [PlannedRouteCoordinate]? = nil
     var targetDistance: Double? = nil
     var intervalPlan: IntervalPlan? = nil
+    var coachWorkout: CoachWorkout? = nil
+
+    var isRestorable: Bool {
+        guard (0...10_000_000).contains(targetDistance ?? 0),
+              intervalPlan?.isValid != false, coachWorkout?.intervals.isValid != false,
+              (0...10_000).contains(coachWorkout?.kilometers ?? 0),
+              (plannedPath ?? []).allSatisfy({ CLLocationCoordinate2DIsValid($0.coordinate) }) else { return false }
+        return RunRecord(id: workoutID ?? UUID(), startedAt: startedAt, duration: elapsedSeconds,
+                         distanceMeters: distanceMeters, points: points,
+                         trailingGapMeters: trailingGapMeters).isValidForImport
+    }
 }

@@ -4,10 +4,20 @@ import MapLibre
 
 enum OfflineMapStyle {
     static let url = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+    static func reachedLimit(_ pack: MLNOfflinePack) -> Bool {
+        pack.progress.countOfTilesCompleted >= 2900 || pack.progress.countOfBytesCompleted >= 45_000_000
+    }
+
+    @MainActor static func enforceLimits() {
+        for pack in MLNOfflineStorage.shared.packs ?? [] where pack.state == .active && reachedLimit(pack) {
+            pack.suspend()
+        }
+    }
+
     static func configure() {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 4
-        config.httpAdditionalHeaders = ["User-Agent": "RunTracker/0.4.0 iOS offline maps"]
+        config.httpAdditionalHeaders = ["User-Agent": "RunTracker/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "iOS") offline maps"]
         MLNNetworkConfiguration.sharedManager.sessionConfiguration = config
     }
 }
@@ -24,7 +34,7 @@ struct OfflineMapsView: View {
     @State private var packs: [MLNOfflinePack] = []
     @State private var busy = false
     @State private var error: String?
-    @State private var tick = 0
+    @State private var pendingDeletion: MLNOfflinePack?
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private let storage = MLNOfflineStorage.shared
 
@@ -98,27 +108,34 @@ struct OfflineMapsView: View {
                         if pack.state == .complete { Label("Доступна офлайн", systemImage: "checkmark.circle").foregroundStyle(.green) }
                         else {
                             ProgressView(value: Double(p.countOfResourcesCompleted), total: max(1, Double(p.countOfResourcesExpected), Double(p.countOfResourcesCompleted)))
-                            HStack {
+                            if reachedLimit(pack) {
+                                Text("Достигнут лимит. Выбери меньший район.").font(.caption).foregroundStyle(.secondary)
+                            } else {
                                 Button(pack.state == .active ? "Пауза" : "Продолжить") {
                                     if pack.state == .active { pack.suspend() }
-                                    else if !packs.contains(where: { $0.state == .active }) && p.countOfTilesCompleted < 2900 && p.countOfBytesCompleted < 45_000_000 { pack.resume() }
-                                }.buttonStyle(.borderless)
+                                    else if pack.state == .inactive, !hasActiveDownload { pack.resume() }
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(busy || pack.state == .unknown || (pack.state != .active && hasActiveDownload))
                             }
                         }
                         HStack {
                             Button("Обновить") {
-                                guard !packs.contains(where: { $0.state == .active }) else { return }
-                                let region = pack.region
-                                let context = pack.context
-                                storage.removePack(pack) { _ in
-                                    storage.addPack(for: region, withContext: context) { newPack, _ in newPack?.resume() }
+                                guard !busy, !hasActiveDownload, pack.state == .complete else { return }
+                                busy = true
+                                storage.invalidatePack(pack) { issue in
+                                    DispatchQueue.main.async {
+                                        busy = false
+                                        if let issue { error = "Не удалось обновить карту. " + issue.localizedDescription }
+                                        else if pack.state != .invalid, !hasActiveDownload { pack.resume() }
+                                        refresh()
+                                    }
                                 }
                             }.buttonStyle(.borderless)
+                            .disabled(busy || hasActiveDownload || pack.state != .complete)
                             Spacer()
-                            Button("Удалить", role: .destructive) {
-                                pack.suspend()
-                                storage.removePack(pack) { _ in refresh() }
-                            }.buttonStyle(.borderless)
+                            Button("Удалить", role: .destructive) { pendingDeletion = pack }
+                                .buttonStyle(.borderless).disabled(busy)
                         }
                     }
                 }
@@ -129,14 +146,26 @@ struct OfflineMapsView: View {
         .onAppear { refresh() }
         .onChange(of: query) { _, _ in results = [] }
         .onReceive(timer) { _ in
+            OfflineMapStyle.enforceLimits()
             refresh()
-            for pack in packs where pack.state == .active {
-                if reachedLimit(pack) {
-                    pack.suspend()
-                    error = "Достигнут лимит загрузки. Выбери меньший район."
+        }
+        .confirmationDialog("Удалить скачанную карту?", isPresented: Binding(
+            get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+        ), titleVisibility: .visible, presenting: pendingDeletion) { pack in
+            Button("Удалить", role: .destructive) {
+                guard !busy, pack.state != .invalid else { return }
+                busy = true
+                if pack.state == .active { pack.suspend() }
+                packs.removeAll { $0 === pack }
+                storage.removePack(pack) { issue in
+                    DispatchQueue.main.async {
+                        busy = false
+                        if let issue { error = "Не удалось удалить карту. " + issue.localizedDescription }
+                        refresh()
+                    }
                 }
             }
-            tick += 1
+            Button("Отмена", role: .cancel) {}
         }
         .alert("Офлайн-карты", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
@@ -156,10 +185,13 @@ struct OfflineMapsView: View {
     }
 
     private func reachedLimit(_ pack: MLNOfflinePack) -> Bool {
-        pack.progress.countOfTilesCompleted >= 2900 || pack.progress.countOfBytesCompleted >= 45_000_000
+        OfflineMapStyle.reachedLimit(pack)
     }
 
-    private func refresh() { packs = storage.packs ?? [] }
+    private func refresh() {
+        packs = (storage.packs ?? []).filter { $0.state != .invalid }
+        for pack in packs where pack.state == .unknown { pack.requestProgress() }
+    }
 
     private func download(_ route: PlannedRoute) {
         guard !busy, !hasActiveDownload else { return }

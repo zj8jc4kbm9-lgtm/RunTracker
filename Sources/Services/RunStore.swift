@@ -5,33 +5,39 @@ import SwiftUI
 final class RunStore: ObservableObject {
     @Published private(set) var runs: [RunRecord] = []
     @Published var errorMessage: String?
-    private var canWrite = true
+    @Published private(set) var canWrite = false
+    private let fileURL: URL
 
-    private var fileURL: URL {
-        FileManager.default
-            .urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("runs.json")
-    }
-
-    init() {
+    init(fileURL: URL = URL.documentsDirectory.appendingPathComponent("runs.json")) {
+        self.fileURL = fileURL
         load()
     }
 
     @discardableResult
     func add(_ run: RunRecord) -> Bool {
+        guard canWrite || load() else { return false }
         if runs.contains(where: { $0.id == run.id }) { return true }
         var updated = runs
         updated.insert(run, at: 0)
         return commit(updated)
     }
 
+    func assign(_ shoe: RunningShoe?, to id: UUID) {
+        guard let index = runs.firstIndex(where: { $0.id == id }), shoe?.valid != false else { return }
+        var updated = runs
+        updated[index].shoe = shoe
+        _ = commit(updated)
+    }
+
     func delete(at offsets: IndexSet) {
+        guard canWrite, offsets.allSatisfy({ runs.indices.contains($0) }) else { return }
         var updated = runs
         updated.remove(atOffsets: offsets)
         _ = commit(updated)
     }
 
     func mergeBackup(_ imported: [RunRecord]) -> Bool {
+        guard canWrite || load() else { return false }
         guard imported.allSatisfy({ $0.isValidForImport }) else {
             errorMessage = "Резервная копия содержит некорректные данные."
             return false
@@ -42,15 +48,19 @@ final class RunStore: ObservableObject {
         return commit(updated.sorted { $0.startedAt > $1.startedAt })
     }
 
-    private func load() {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+    @discardableResult
+    private func load() -> Bool {
         do {
-            let data = try Data(contentsOf: fileURL)
-            runs = try JSONDecoder().decode([RunRecord].self, from: data)
-                .sorted { $0.startedAt > $1.startedAt }
+            let saved = try RunFiles.read([RunRecord].self, from: fileURL) ?? []
+            guard saved.allSatisfy({ $0.isValidForImport }) else { throw CocoaError(.fileReadCorruptFile) }
+            runs = saved.sorted { $0.startedAt > $1.startedAt }
+            canWrite = true
+            errorMessage = nil
+            return true
         } catch {
             canWrite = false
             errorMessage = "Не удалось прочитать историю. Исходный файл сохранён и защищён от перезаписи."
+            return false
         }
     }
 
@@ -60,8 +70,8 @@ final class RunStore: ObservableObject {
             return false
         }
         do {
-            let data = try JSONEncoder().encode(updated)
-            try data.write(to: fileURL, options: [.atomic])
+            try RunFiles.write(updated, to: fileURL)
+            errorMessage = nil
             runs = updated
             return true
         } catch {

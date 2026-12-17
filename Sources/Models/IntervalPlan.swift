@@ -13,9 +13,14 @@ struct IntervalPlan: Codable, Equatable {
         let remaining: Int
         let duration: Int
     }
+    var isValid: Bool {
+        (0...3600).contains(warmup) && (0...3600).contains(cooldown) &&
+        (1...3600).contains(effort) && (0...3600).contains(recovery) &&
+        (1...100).contains(repetitions)
+    }
     static func load() -> Self {
         guard let data = UserDefaults.standard.data(forKey: "intervalPlan"),
-              let plan = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+              let plan = try? JSONDecoder().decode(Self.self, from: data), plan.isValid else { return Self() }
         return plan
     }
     func save() {

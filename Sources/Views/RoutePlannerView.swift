@@ -3,6 +3,7 @@ import MapKit
 import CoreLocation
 
 struct RoutePlannerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @ObservedObject var store: PlannedRouteStore
     @ObservedObject var locationService: SharedLocationService
     @AppStorage("runTrackerSatelliteMap") private var satellite = false
@@ -28,6 +29,16 @@ struct RoutePlannerView: View {
             Group {
                 if saved { savedList } else { builder }
             }
+            .animation(reducedMotion ? nil : .smooth(duration: 0.26), value: saved)
+            .safeAreaInset(edge: .bottom) {
+                if let message = store.errorMessage {
+                    HStack {
+                        Text(message).font(.footnote)
+                        Spacer()
+                        Button("Закрыть") { store.errorMessage = nil }
+                    }.padding().background(.regularMaterial)
+                }
+            }
             .toolbar(saved ? .visible : .hidden, for: .navigationBar)
             .navigationTitle("Маршруты")
             .navigationBarTitleDisplayMode(.inline)
@@ -45,7 +56,7 @@ struct RoutePlannerView: View {
         .alert("Название маршрута", isPresented: $naming) {
             TextField("Название", text: $name)
             Button("Сохранить") {
-                store.add(name: name, distanceMeters: RouteGeometry.distance(of: coordinates), coordinates: coordinates)
+                guard store.add(name: name, distanceMeters: RouteGeometry.distance(of: coordinates), coordinates: coordinates) else { return }
                 sections = []; drawing = []; name = ""; drawMode = false; saved = true
             }
             Button("Отмена", role: .cancel) {}
@@ -175,10 +186,14 @@ struct RoutePlannerView: View {
             Button { saved = false } label: { Label("Конструктор", systemImage: "plus") }
             ForEach(store.routes) { route in
                 NavigationLink { PlannedRouteDetailView(route: route, locationService: locationService) } label: {
-                    VStack(alignment: .leading) {
-                        Text(route.name).font(.headline)
-                        Text(String(format: "%.2f км", route.distanceKilometers)).foregroundStyle(.secondary)
-                    }
+                    HStack(spacing: 12) {
+                        RouteThumbnail(sections: [route.coordinates.map(\.coordinate)])
+                        VStack(alignment: .leading) {
+                            Text(route.name).font(.headline)
+                            Text(String(format: "%.2f км", route.distanceKilometers))
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 4)
                 }
             }.onDelete(perform: store.delete)
         }

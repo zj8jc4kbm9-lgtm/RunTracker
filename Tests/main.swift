@@ -370,3 +370,67 @@ do {
     precondition(monday.workouts.map(\.kilometers) == tuesday.workouts.map(\.kilometers))
     print("PASS: coach history date bounds and taper with an empty partial week")
 }
+
+do {
+    func example(_ day: Int, _ seconds: Double, reverse: Bool = false,
+                 offset: Double = 0, source: SegmentSource? = nil) -> RunRecord {
+        let start = today.addingTimeInterval(Double(day) * 86400)
+        var points: [RoutePoint] = []
+        for i in 0...100 {
+            let position = Double(reverse ? 100 - i : i)
+            let location = CLLocation(latitude: 50 + position * 0.00018, longitude: 10 + offset)
+            var point = RoutePoint(location: location, elapsedSeconds: seconds * Double(i) / 100,
+                                   distanceFromPreviousMeters: i == 0 ? 0 : 20)
+            if i == 45 { point.source = source }
+            points.append(point)
+        }
+        return RunRecord(id: UUID(), startedAt: start, duration: seconds, distanceMeters: 2000, points: points)
+    }
+    let current = example(0, 600)
+    let old = example(-1, 630, offset: 0.00005)
+    let past = [example(-2, 680), old, example(-1, 500, reverse: true), example(-1, 640, offset: 0.01),
+                example(-1, 650, source: .steps), current, example(1, 480)]
+    let story = RunStory(run: current, history: past)
+    precondition(RunStory(run: current, history: [old]).record != nil)
+    precondition(story.record == nil)
+    precondition(story.repeats == 2 && story.paceGain == 15)
+    precondition(story.gps == 2000 && story.complete && story.moments.count == 1)
+    for source in [SegmentSource.steps, .straight, .missing, .resume] {
+        let broken = example(0, 600, source: source)
+        let result = RunStory(run: broken, history: past)
+        precondition(result.hasBreak && result.comparison == nil && result.moments.isEmpty)
+        precondition(broken.points.recordedLines.count == 2)
+        if source == .steps { precondition(result.steps == 20 && result.gps == 1980) }
+        if source == .straight { precondition(result.straight == 20) }
+        if source == .missing { precondition(result.gaps == 1) }
+    }
+    let edge = RunRecord(id: UUID(), startedAt: today, duration: 620, distanceMeters: 2030,
+                         points: current.points, trailingGapMeters: 30)
+    let result = RunStory(run: edge, history: past)
+    precondition(result.complete && result.steps == 30 && result.gps == 2000 && result.repeats == 0)
+    precondition(RunAward.first(1000, in: [current, old])?.id == old.id)
+    precondition(RunAward.first(5000, in: past) == nil)
+    print("PASS: RunStory route direction, comparisons, GPS gaps and distance awards")
+}
+
+
+do {
+    let a = RunningShoe(id: UUID(), name: "Пара 1", initialKm: 12.5)
+    let b = RunningShoe(id: UUID(), name: "Пара 2", initialKm: 0)
+    var run = RunRecord(id: UUID(), startedAt: today, duration: 600, distanceMeters: 2250, points: [])
+    let legacy = try JSONEncoder().encode(run)
+    let old = try JSONDecoder().decode(RunRecord.self, from: legacy)
+    precondition(old.shoe == nil && old.isValidForImport)
+    run.shoe = a
+    let restored = try JSONDecoder().decode(RunRecord.self, from: JSONEncoder().encode(run))
+    precondition(restored.shoe == a && restored.isValidForImport)
+    precondition(RunningShoe.collection([b, a], runs: [restored]) == [b, a])
+    precondition(RunningShoe.collection([], runs: [restored]) == [a])
+    precondition(a.mileage(in: [restored]) == 14.75)
+    run.shoe = b
+    precondition(a.mileage(in: [run]) == 12.5 && b.mileage(in: [run]) == 2.25)
+    precondition(b.mileage(in: []) == 0)
+    run.shoe = RunningShoe(id: UUID(), name: " ", initialKm: -1)
+    precondition(!run.isValidForImport)
+    print("PASS: shoes, legacy history, backup, reassignment and deletion")
+}

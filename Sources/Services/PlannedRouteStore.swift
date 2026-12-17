@@ -6,19 +6,23 @@ import CoreLocation
 final class PlannedRouteStore: ObservableObject {
     @Published private(set) var routes: [PlannedRoute] = []
 
-    private var fileURL: URL {
-        FileManager.default
-            .urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("planned-routes.json")
-    }
+    @Published var errorMessage: String?
+    private let fileURL: URL
+    private var canWrite = false
 
-    init() {
+    init(fileURL: URL = URL.documentsDirectory.appendingPathComponent("planned-routes.json")) {
+        self.fileURL = fileURL
         load()
     }
 
-    func add(name: String, distanceMeters: Double, coordinates: [CLLocationCoordinate2D]) {
-        guard coordinates.count >= 2 else { return }
-
+    @discardableResult
+    func add(name: String, distanceMeters: Double, coordinates: [CLLocationCoordinate2D]) -> Bool {
+        guard coordinates.count >= 2, distanceMeters.isFinite, distanceMeters > 0,
+              coordinates.allSatisfy({ CLLocationCoordinate2DIsValid($0) }) else {
+            errorMessage = "Для маршрута нужны разные точки на карте."
+            return false
+        }
+        guard canWrite || load() else { return false }
         let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let route = PlannedRoute(
             id: UUID(),
@@ -27,35 +31,42 @@ final class PlannedRouteStore: ObservableObject {
             distanceMeters: distanceMeters,
             coordinates: coordinates.map(PlannedRouteCoordinate.init)
         )
-        routes.insert(route, at: 0)
-        save()
+        return commit([route] + routes)
     }
 
     func delete(at offsets: IndexSet) {
-        routes.remove(atOffsets: offsets)
-        save()
+        guard canWrite, offsets.allSatisfy({ routes.indices.contains($0) }) else { return }
+        var updated = routes
+        updated.remove(atOffsets: offsets)
+        _ = commit(updated)
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            routes = []
-            return
-        }
-
+    @discardableResult
+    private func load() -> Bool {
         do {
-            routes = try JSONDecoder().decode([PlannedRoute].self, from: data)
-                .sorted { $0.createdAt > $1.createdAt }
+            let saved = try RunFiles.read([PlannedRoute].self, from: fileURL) ?? []
+            guard saved.allSatisfy({ route in
+                route.distanceMeters >= 0 && route.distanceMeters <= 10_000_000 &&
+                route.coordinates.allSatisfy { CLLocationCoordinate2DIsValid($0.coordinate) }
+            }) else { throw CocoaError(.fileReadCorruptFile) }
+            routes = saved.sorted { $0.createdAt > $1.createdAt }
+            canWrite = true
+            return true
         } catch {
-            routes = []
+            errorMessage = "Не удалось открыть маршруты. Файл защищён от перезаписи."
+            return false
         }
     }
 
-    private func save() {
+    private func commit(_ updated: [PlannedRoute]) -> Bool {
         do {
-            let data = try JSONEncoder().encode(routes)
-            try data.write(to: fileURL, options: [.atomic])
+            try RunFiles.write(updated, to: fileURL)
+            routes = updated
+            errorMessage = nil
+            return true
         } catch {
-            print("Не удалось сохранить маршруты: \(error)")
+            errorMessage = "Не удалось сохранить маршруты. Изменения не записаны."
+            return false
         }
     }
 }

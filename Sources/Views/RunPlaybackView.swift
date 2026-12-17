@@ -10,7 +10,6 @@ private struct FlyoverTrack {
     let coordinates: [CLLocationCoordinate2D]
     let times: [Double]
     let distances: [Double]
-    let lineCoordinates: [CLLocationCoordinate2D]
     let lineTimes: [Double]
     let breaks: Set<Int>
     let lineBreaks: Set<Int>
@@ -24,7 +23,6 @@ private struct FlyoverTrack {
             $0.latitude.isFinite && $0.longitude.isFinite
         }
         let coords = points.map(\.coordinate)
-        coordinates = coords
         let first = points.first?.elapsedSeconds ?? 0
         var t: [Double] = []
         var d: [Double] = []
@@ -56,9 +54,36 @@ private struct FlyoverTrack {
         let boundaries = Set(points.indices.filter { $0 > 0 && points[$0].source != nil })
         breaks = boundaries
         indices = Set(indices).union(boundaries).union(boundaries.map { $0 - 1 }).sorted()
-        lineBreaks = Set(indices.indices.filter { boundaries.contains(indices[$0]) })
-        lineCoordinates = indices.map { coords[$0] }
-        lineTimes = indices.map { t[$0] }
+        // Round corners only in the presentation track. Never blend across a
+        // recording gap or move either endpoint of a continuous section.
+        var path: [CLLocationCoordinate2D] = []
+        var stamps: [Double] = []
+        var gaps = Set<Int>()
+        for (offset, i) in indices.enumerated() {
+            if boundaries.contains(i) { gaps.insert(path.count) }
+            guard offset > 0, offset + 1 < indices.count,
+                  !boundaries.contains(i), !boundaries.contains(indices[offset + 1]) else {
+                path.append(coords[i])
+                stamps.append(t[i])
+                continue
+            }
+            let left = indices[offset - 1]
+            let right = indices[offset + 1]
+            let center = MKMapPoint(coords[i])
+            let length = max(center.distance(to: MKMapPoint(coords[left])),
+                             center.distance(to: MKMapPoint(coords[right])))
+            // Limit the cut to four metres even for sparse GPS samples.
+            let cut = min(0.45, 4 / max(1, length))
+            let entry = Self.mix(coords[i], coords[left], cut)
+            let exit = Self.mix(coords[i], coords[right], cut)
+            let midpoint = Self.mix(coords[i], Self.mix(entry, exit, 0.5), 0.5)
+            path.append(contentsOf: [entry, midpoint, exit])
+            stamps.append(contentsOf: [t[i] + (t[left] - t[i]) * cut, t[i],
+                                       t[i] + (t[right] - t[i]) * cut])
+        }
+        coordinates = path
+        lineTimes = stamps
+        lineBreaks = gaps
         bounds = coords.count > 1
             ? MKPolyline(coordinates: coords, count: coords.count).boundingMapRect
             : .null
@@ -80,27 +105,36 @@ private struct FlyoverTrack {
         return lo
     }
 
-    private func position(_ time: Double) -> (CLLocationCoordinate2D, Double)? {
-        guard let first = coordinates.first, let last = coordinates.last else { return nil }
-        if time <= 0 { return (first, distances.first ?? 0) }
-        let hi = upperIndex(time, in: times)
-        if hi >= coordinates.count { return (last, totalDistance) }
-        let lo = max(0, hi - 1)
-        if breaks.contains(hi) { return (coordinates[lo], distances[lo]) }
-        let span = times[hi] - times[lo]
-        let u = span > 0 ? min(1, max(0, (time - times[lo]) / span)) : 1
-        let a = coordinates[lo]
-        let b = coordinates[hi]
+    private static func mix(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D,
+                            _ u: Double) -> CLLocationCoordinate2D {
         let lonDelta = ((b.longitude - a.longitude + 540).truncatingRemainder(dividingBy: 360)) - 180
         let lon = (a.longitude + lonDelta * u + 540).truncatingRemainder(dividingBy: 360) - 180
-        let p = CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * u, longitude: lon)
-        return (p, distances[lo] + (distances[hi] - distances[lo]) * u)
+        return CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * u, longitude: lon)
+    }
+
+    private func distance(at time: Double) -> Double {
+        if time <= 0 { return distances.first ?? 0 }
+        let hi = upperIndex(time, in: times)
+        if hi >= times.count { return totalDistance }
+        let lo = max(0, hi - 1)
+        if breaks.contains(hi) { return distances[lo] }
+        let span = times[hi] - times[lo]
+        let u = span > 0 ? (time - times[lo]) / span : 1
+        return distances[lo] + (distances[hi] - distances[lo]) * u
     }
 
     func frame(at time: Double) -> Frame? {
-        guard let (coordinate, distance) = position(time) else { return nil }
+        guard let first = coordinates.first else { return nil }
+        let hi = upperIndex(time, in: lineTimes)
+        let lo = max(0, hi - 1)
+        var coordinate = time <= 0 ? first : coordinates[lo]
+        if time > 0, hi < coordinates.count, !lineBreaks.contains(hi), lineTimes[hi] > lineTimes[lo] {
+            let u = (time - lineTimes[lo]) / (lineTimes[hi] - lineTimes[lo])
+            coordinate = Self.mix(coordinates[lo], coordinates[hi], u)
+        }
+        let distance = self.distance(at: time)
         let start = max(0, time - 30)
-        let prior = position(start)?.1 ?? 0
+        let prior = self.distance(at: start)
         let delta = max(0, distance - prior)
         let continuous = !breaks.contains { times[$0] > start && times[$0 - 1] < time }
         let pace = continuous && delta >= 10 && time > start ? (time - start) / (delta / 1000) : nil
@@ -116,7 +150,7 @@ private struct FlyoverTrack {
                 if part.count > 1 { lines.append(MKPolyline(coordinates: part, count: part.count)) }
                 part.removeAll(keepingCapacity: true)
             }
-            part.append(lineCoordinates[i])
+            part.append(coordinates[i])
         }
         if let position { part.append(position) }
         if part.count > 1 { lines.append(MKPolyline(coordinates: part, count: part.count)) }
@@ -126,6 +160,7 @@ private struct FlyoverTrack {
 
 struct RunPlaybackView: View {
     let run: RunRecord
+    let story: RunStory?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var network = NetworkMonitor()
@@ -158,7 +193,7 @@ struct RunPlaybackView: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text("RUNTRACKER").font(.caption.bold()).tracking(3).foregroundStyle(Color.runAccent)
-                            Text("Пролёт по маршруту").font(.title2.bold())
+                            Text("Маршрут в 3D").font(.title2.bold())
                             Text(run.startedAt.formatted(date: .abbreviated, time: .omitted))
                                 .font(.caption).foregroundStyle(.white.opacity(0.75))
                         }
@@ -180,6 +215,16 @@ struct RunPlaybackView: View {
                     }
                     Spacer()
                     if network.isConnected, track != nil, phase != .failed {
+                        if phase == .finished, let record = story?.record {
+                            Text(record).font(.headline).multilineTextAlignment(.center)
+                                .padding(12).background(.black.opacity(0.78), in: Capsule())
+                                .padding(.horizontal).padding(.bottom, 8)
+                        } else if let moment = story?.moments.last(where: { distance >= $0.meters }),
+                           distance - moment.meters < max(200, run.distanceMeters * 0.16) {
+                            Text(moment.text).font(.headline).multilineTextAlignment(.center)
+                                .padding(12).background(.black.opacity(0.78), in: Capsule())
+                                .padding(.horizontal).padding(.bottom, 8)
+                        }
                         resultsPanel
                     }
                 }
@@ -254,7 +299,7 @@ struct RunPlaybackView: View {
     private var unavailablePanel: some View {
         VStack(spacing: 14) {
             Image(systemName: "wifi.slash").font(.system(size: 36)).foregroundStyle(Color.runAccent)
-            Text("Пролёт недоступен").font(.title2.bold())
+            Text("3D-просмотр недоступен").font(.title2.bold())
             Text("Для спутниковой анимации нужен интернет и доступная карта Apple. Сама пробежка остаётся сохранённой.")
                 .font(.subheadline).multilineTextAlignment(.center).foregroundStyle(.secondary)
             if network.isConnected {
@@ -419,9 +464,10 @@ private struct FlyoverMap: UIViewRepresentable {
                 let heading = 12 * sin(p * .pi)
                 map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: distance, pitch: CGFloat(pitch), heading: heading), animated: false)
             }
-            if wall - lastLineTime >= 0.10 || wall >= duration {
+            marker.coordinate = frame.coordinate
+            if (wall > 2 && wall < 17 && wall - lastLineTime >= 0.05) ||
+                (wall >= 17 && lastLineTime < 17) {
                 lastLineTime = wall
-                marker.coordinate = frame.coordinate
                 if let replacement = parent.track.line(at: routeTime, position: frame.coordinate) {
                     if let activeLine { map.removeOverlay(activeLine) }
                     activeLine = replacement

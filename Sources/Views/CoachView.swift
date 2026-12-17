@@ -79,6 +79,7 @@ struct CoachView: View {
                     }
                 }
                 .padding()
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: selectedSection)
             }
             .navigationTitle("ИИ-тренер")
             .toolbar {
@@ -143,7 +144,7 @@ struct CoachView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(22)
-        .background(.black, in: RoundedRectangle(cornerRadius: 28))
+        .background(Color.runPanel, in: RoundedRectangle(cornerRadius: 28))
     }
 
     private var sectionPicker: some View {

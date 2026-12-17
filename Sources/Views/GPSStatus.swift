@@ -14,11 +14,11 @@ struct GPSStatus: View {
         if tracker.signalLost { return ("Нет надёжного сигнала GPS", .orange) }
         let fix = tracker.isTracking ? tracker.lastFix : preview.lastFix
         guard let fix, fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0,
-              Date().timeIntervalSince(fix.timestamp) <= DistanceFilter.gapSeconds else {
+              (-2...DistanceFilter.gapSeconds).contains(Date().timeIntervalSince(fix.timestamp)) else {
             return ("Поиск GPS…", .orange)
         }
         let meters = Int(ceil(min(9999, fix.horizontalAccuracy)))
-        if meters > 25 { return ("GPS слабый · ±\(meters) м", .orange) }
+        if fix.horizontalAccuracy > DistanceFilter.maxAccuracy { return ("GPS слабый · ±\(meters) м", .orange) }
         if meters > 10 { return ("GPS средний · ±\(meters) м", .orange) }
         return ("GPS готов · ±\(meters) м", .green)
     }
@@ -32,7 +32,11 @@ struct GPSStatus: View {
                     Text(status.0).font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
                 if !tracker.isTracking {
-                    Text("Для точного старта дождись зелёного индикатора на открытом месте.")
+                    if preview.authorizationStatus == .denied || preview.authorizationStatus == .restricted {
+                        Text("Проверь доступ к геопозиции в настройках iPhone.")
+                    } else if status.1 == .orange {
+                        Text("Для точного старта дождись зелёного индикатора на открытом месте.")
+                    }
                 } else {
                     if tracker.signalLost {
                         Text("Время идёт. Проверим пропуск при возврате GPS, на паузе или на финише.")

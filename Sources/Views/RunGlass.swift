@@ -24,6 +24,7 @@ struct RunGlassButton: ViewModifier {
 }
 struct RunFinishPresentation: View {
     let run: RunRecord
+    let history: [RunRecord]
     let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var progress: CGFloat = 0
@@ -48,15 +49,13 @@ struct RunFinishPresentation: View {
                         .contentTransition(.numericText())
                     Text("км").font(.headline).foregroundStyle(.secondary)
                 }
-                if let note = run.recoveryNote {
-                    Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
                 if reveal {
                     HStack(spacing: 20) {
                         result("Время", ContentView.timeString(run.duration))
                         result("Темп", ContentView.paceString(run.averagePaceSecondsPerKilometer) + " /км")
                     }.transition(.movingParts.blur)
                 }
+                RunStoryView(run: run, history: history)
                 Button(action: close) {
                     Text("Готово").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
                 }.modifier(RunGlassButton(prominent: true)).tint(.runAccent).foregroundStyle(.black)

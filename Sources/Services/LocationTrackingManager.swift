@@ -57,6 +57,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
 
     private let locationManager = CLLocationManager()
     private var pendingStart = false
+    private var checkpointBlocked = false
+    @Published private(set) var coachWorkout: CoachWorkout?
     private var accumulatedSeconds: TimeInterval = 0
     private var activeSegmentStartedAt: Date?
     private var workoutStartedAt: Date?
@@ -82,9 +84,14 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         restoreCheckpointIfAvailable()
     }
 
-    func start(targetDistance: Double? = nil, path: [PlannedRouteCoordinate] = []) {
-        guard !isTracking else { return }
+    func start(targetDistance: Double? = nil, path: [PlannedRouteCoordinate] = [], workout: CoachWorkout? = nil) {
+        guard !isTracking, !pendingStart else { return }
         errorMessage = nil
+        if checkpointBlocked {
+            restoreCheckpointIfAvailable()
+            guard !isTracking, !checkpointBlocked else { return }
+        }
+        coachWorkout = workout
         self.targetDistance = targetDistance
         plannedPath = path
         pendingStart = true
@@ -139,7 +146,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         updateLiveActivity(force: true)
     }
 
-    func finish(save: (RunRecord) -> Bool) async -> RunRecord? {
+    func finish(shoe: RunningShoe? = nil, save: (RunRecord) -> Bool) async -> RunRecord? {
         guard isTracking, !isFinishing else { return nil }
         isFinishing = true
         defer { isFinishing = false }
@@ -166,7 +173,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             points: refined.points,
             trailingGapMeters: trailingGapMeters,
             refinementMeters: refined.adjustment,
-            estimatedPaths: paths.isEmpty ? nil : paths
+            estimatedPaths: paths.isEmpty ? nil : paths,
+            shoe: shoe
         )
 
         guard save(record) else {
@@ -190,12 +198,38 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         activeSegmentStartedAt = nil
         pendingStart = false
         removeCheckpoint()
+        clearFinishedRun()
         return record
+    }
+
+    func reconcileHistory(_ runs: [RunRecord]) {
+        guard isRecoveredSession, runs.contains(where: { $0.id == workoutID }) else { return }
+        // The app could have exited between saving history and removing the checkpoint.
+        liveActivity.end(distance: distanceMeters, elapsed: elapsedSeconds)
+        isTracking = false
+        isPaused = false
+        isRecoveredSession = false
+        removeCheckpoint()
+        clearFinishedRun()
+    }
+
+    private func clearFinishedRun() {
+        points = []
+        lastFix = nil
+        distanceMeters = 0
+        accumulatedSeconds = 0
+        elapsedSeconds = 0
+        targetDistance = nil
+        plannedPath = []
+        coachWorkout = nil
+        trailingGapMeters = nil
+        workoutStartedAt = nil
+        motionUnavailable = false
     }
 
     func refreshElapsed() {
         if let segmentStart = activeSegmentStartedAt {
-            elapsedSeconds = accumulatedSeconds + Date().timeIntervalSince(segmentStart)
+            elapsedSeconds = max(elapsedSeconds, accumulatedSeconds + Date().timeIntervalSince(segmentStart))
         } else {
             elapsedSeconds = accumulatedSeconds
         }
@@ -208,7 +242,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         if isTracking { updateLiveActivity() }
 
         // Periodic checkpoint protects the timer even if GPS updates are sparse.
-        if isTracking, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
+        if isTracking, !isPaused, Date().timeIntervalSince(lastCheckpointAt) >= 5 {
             saveCheckpoint()
         }
     }
@@ -292,7 +326,7 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         pendingQueries.removeAll()
         trailingGapMeters = nil
         workoutID = UUID()
-        activePlan = IntervalPlan.load()
+        activePlan = coachWorkout?.intervals ?? IntervalPlan.load()
         lastStage = -1
         lastPacePrompt = -60
         resetSegment()
@@ -316,11 +350,22 @@ final class LocationTrackingManager: NSObject, ObservableObject {
     }
 
     private func restoreCheckpointIfAvailable() {
-        guard let data = try? Data(contentsOf: checkpointURL),
-              let snapshot = try? JSONDecoder().decode(ActiveRunSnapshot.self, from: data) else {
+        let snapshot: ActiveRunSnapshot
+        do {
+            checkpointBlocked = false
+            guard let saved = try RunFiles.checkpoint(at: checkpointURL) else { return }
+            snapshot = saved
+        } catch {
+            if (error is DecodingError || (error as? CocoaError)?.code == .fileReadCorruptFile),
+               let copy = try? RunFiles.preserveDamagedCheckpoint(at: checkpointURL) {
+                errorMessage = "Запись незавершённой тренировки повреждена. Исходный файл сохранён отдельно под именем " + copy.lastPathComponent
+            } else {
+                checkpointBlocked = true
+                errorMessage = "Не удалось открыть незавершённую тренировку. Разблокируй iPhone и повтори запуск."
+            }
             return
         }
-
+        coachWorkout = snapshot.coachWorkout
         activePlan = snapshot.intervalPlan ?? IntervalPlan.load()
         targetDistance = snapshot.targetDistance
         lastStage = -1
@@ -341,8 +386,8 @@ final class LocationTrackingManager: NSObject, ObservableObject {
         configureFuelReminders()
     }
 
-    private func saveCheckpoint() {
-        guard isTracking, let startedAt = workoutStartedAt else { return }
+    func saveCheckpoint() {
+        guard isTracking, !checkpointBlocked, let startedAt = workoutStartedAt else { return }
         let snapshot = ActiveRunSnapshot(
             workoutID: workoutID,
             startedAt: startedAt,
@@ -352,14 +397,15 @@ final class LocationTrackingManager: NSObject, ObservableObject {
             trailingGapMeters: trailingGapMeters,
             plannedPath: plannedPath.isEmpty ? nil : plannedPath,
             targetDistance: targetDistance,
-            intervalPlan: activePlan
+            intervalPlan: activePlan,
+            coachWorkout: coachWorkout
         )
 
         do {
-            let data = try JSONEncoder().encode(snapshot)
-            try data.write(to: checkpointURL, options: [.atomic])
+            try RunFiles.write(snapshot, to: checkpointURL)
             lastCheckpointAt = Date()
         } catch {
+            lastCheckpointAt = Date()
             errorMessage = "Не удалось сохранить текущую тренировку: \(error.localizedDescription)"
         }
     }
