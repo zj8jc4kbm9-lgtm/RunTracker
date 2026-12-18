@@ -34,10 +34,14 @@ struct RunMapPanel: View {
         return path.map(\.coordinate)
     }
 
+    private var needsSketch: Bool {
+        isOfflineMapActive && !selection.covered
+    }
+
     private var mapStatus: String {
         if isOfflineMapActive {
             if selection.covered { return "Скачанная карта" }
-            return position == nil ? "Ожидаем координаты" : "Нет скачанной карты участка"
+            return position == nil ? "Ожидаем координаты" : "Трек без карты"
         }
         return networkMonitor.isConnected ? "Онлайн" : "Нет сети · выбран онлайн"
     }
@@ -96,7 +100,12 @@ struct RunMapPanel: View {
             }
             .font(.subheadline)
 
-            if isOfflineMapActive {
+            if needsSketch {
+                LocalTrackSketch(points: tracker.points, planned: plannedCoordinates,
+                                 center: position, lost: tracker.signalLost)
+                    .frame(height: mapHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+            } else if isOfflineMapActive {
                 GeometryReader { geometry in
                     OfflineRunMap(viewport: viewport, width: Double(geometry.size.width),
                                   centerRequest: centerRequest, lines: tracker.points.recordedLines,
@@ -177,6 +186,83 @@ struct RunMapPanel: View {
         }
         .onChange(of: locationService.lastUpdatedAt) { _, _ in
             selection.update(position, areas: areas)
+        }
+    }
+}
+
+
+// Local north-up view. No tile server, geocoder or routing request.
+private struct LocalTrackSketch: View {
+    let points: [RoutePoint]
+    let planned: [CLLocationCoordinate2D]
+    let center: CLLocationCoordinate2D?
+    let lost: Bool
+    @State private var spacing = 100.0
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.1)
+            if let center {
+                Canvas { context, size in
+                    let origin = MKMapPoint(center)
+                    let scale = 56.0 / spacing
+                    let factor = MKMetersPerMapPointAtLatitude(center.latitude) * scale
+                    func project(_ coordinate: CLLocationCoordinate2D) -> CGPoint {
+                        let map = MKMapPoint(coordinate)
+                        var dx = map.x - origin.x
+                        let world = MKMapRect.world.size.width
+                        if abs(dx) > world / 2 { dx += dx > 0 ? -world : world }
+                        return CGPoint(x: size.width / 2 + CGFloat(dx * factor),
+                                       y: size.height / 2 + CGFloat((map.y - origin.y) * factor))
+                    }
+                    var grid = Path()
+                    for x in stride(from: (size.width / 2).truncatingRemainder(dividingBy: 56), to: size.width, by: 56) {
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    for y in stride(from: (size.height / 2).truncatingRemainder(dividingBy: 56), to: size.height, by: 56) {
+                        grid.move(to: CGPoint(x: 0, y: y))
+                        grid.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    context.stroke(grid, with: .color(.white.opacity(0.1)), lineWidth: 1)
+                    var guide = Path()
+                    for (i, c) in planned.enumerated() {
+                        if i == 0 { guide.move(to: project(c)) } else { guide.addLine(to: project(c)) }
+                    }
+                    context.stroke(guide, with: .color(.white.opacity(0.65)),
+                                   style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
+                    var trace = Path()
+                    for (i, point) in points.enumerated() {
+                        let p = project(point.coordinate)
+                        if i == 0 || point.source != nil { trace.move(to: p) }
+                        else { trace.addLine(to: p) }
+                    }
+                    context.stroke(trace, with: .color(Color.runAccent),
+                                   style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                }
+                Circle().fill(lost ? Color.orange : Color.runAccent)
+                    .frame(width: 14, height: 14).overlay(Circle().stroke(.white, lineWidth: 2))
+                VStack {
+                    HStack {
+                        Text(lost ? "Последняя точка GPS" : "↑ Север")
+                        Spacer()
+                    }
+                    Spacer()
+                    HStack {
+                        Text("Клетка · \(Int(spacing)) м")
+                        Spacer()
+                        Button { spacing = min(800, spacing * 2) } label: {
+                            Image(systemName: "minus").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Отдалить").disabled(spacing >= 800)
+                        Button { spacing = max(25, spacing / 2) } label: {
+                            Image(systemName: "plus").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Приблизить").disabled(spacing <= 25)
+                    }
+                }.font(.caption.bold()).foregroundStyle(.white).padding(10)
+            } else {
+                Label("Ожидаем координаты GPS", systemImage: "location")
+                    .font(.subheadline).foregroundStyle(.white)
+            }
         }
     }
 }

@@ -50,6 +50,7 @@ struct DistanceFilter {
     }
     static let readyAge = 4.0
     private var candidate: RoutePoint?
+    private var weakProbe: RoutePoint?
     private var last: RoutePoint?
     private var lastSeen: Date?
     private var velocity: Double?
@@ -162,7 +163,17 @@ struct DistanceFilter {
             point.withTrackingMetrics(elapsedSeconds: elapsed + point.timestamp.timeIntervalSince(start),
                                       distanceFromPreviousMeters: distance, source: source)
         }
+        let priorWeak = weakProbe
+        weakProbe = nil
         guard let previous = last else {
+            // A coarse cold-start fix can be far from the actual starting line.
+            // Wait for corroboration, but let a precise fix through immediately.
+            if point.horizontalAccuracy > 15 {
+                guard let probe = priorWeak,
+                      point.timestamp.timeIntervalSince(probe.timestamp) <= 30,
+                      separation(probe, point) <= 8 + 7 * point.timestamp.timeIntervalSince(probe.timestamp)
+                else { weakProbe = point; return nil }
+            }
             last = point
             return result(0, resuming ? .resume : nil)
         }
@@ -202,8 +213,7 @@ struct DistanceFilter {
             // Require a second fix near the new position. A single spike cannot
             // become the next origin or contribute distance.
             guard let probe = candidate,
-                  point.timestamp.timeIntervalSince(probe.timestamp) <= Self.gapSeconds,
-                  separation(probe, point) <= max(4, 9 * point.timestamp.timeIntervalSince(probe.timestamp))
+                  Self.confirmsReturn(previous: previous, probe: probe, point: point)
             else { candidate = point; return nil }
             last = point
             candidate = nil
@@ -214,6 +224,24 @@ struct DistanceFilter {
         }
         candidate = nil
         let moving = ((point.speed ?? 0) >= 0.6 && speedReliable) || stepSpeed != nil
+        // Without reliable speed or cadence, two noisy samples can bounce
+        // across the distance threshold while the runner is standing still.
+        // Confirm displacement from the same anchor before moving it.
+        if !moving && !stopped && error >= 8 && dt <= Self.gapSeconds {
+            let radius = min(14.0, max(6.0, error * 0.8))
+            let confirmed = priorWeak.map { probe in
+                let age = point.timestamp.timeIntervalSince(probe.timestamp)
+                return age > 0 && age <= 4 && separation(previous, probe) >= radius &&
+                    separation(probe, point) <= max(5, 7 * age) && meters >= radius
+            } ?? false
+            if !confirmed {
+                if meters >= radius { weakProbe = point; return nil }
+                guard dt >= 10 else { return nil }
+                last = point
+                velocity = nil
+                return result(0, nil)
+            }
+        }
         let threshold = moving ? min(2, max(1, error * 0.2)) : min(8, max(2, error * 0.65))
         if stopped || meters < threshold {
             guard dt >= 5, !moving || dt >= 10 else { return nil }
@@ -223,6 +251,22 @@ struct DistanceFilter {
         }
         last = point
         return result(filteredDistance(meters, dt: dt, previous: previous, point: point, stepSpeed: stepSpeed), nil)
+    }
+
+    // Sparse fixes should still confirm one another. Only extend the window
+    // for a plausible pair with good accuracy, never for a short jump.
+    private static func confirmsReturn(previous: RoutePoint, probe: RoutePoint, point: RoutePoint) -> Bool {
+        let delay = point.timestamp.timeIntervalSince(probe.timestamp)
+        let offset = probe.timestamp.timeIntervalSince(previous.timestamp)
+        guard delay > 0, delay <= 90 else { return false }
+        let span = CLLocation(latitude: probe.latitude, longitude: probe.longitude)
+            .distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        if delay <= gapSeconds { return span <= max(4, 9 * delay) }
+        guard offset > gapSeconds, max(probe.horizontalAccuracy, point.horizontalAccuracy) <= 15,
+              span <= 7 * delay else { return false }
+        let first = CLLocation(latitude: previous.latitude, longitude: previous.longitude)
+            .distance(from: CLLocation(latitude: probe.latitude, longitude: probe.longitude))
+        return first <= 7 * offset
     }
 
     // Restrict recovery to active time, even if the last fix predates a pause.

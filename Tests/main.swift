@@ -178,6 +178,25 @@ func testTracking() throws {
     precondition(abs(distance(recovered) - 156) < 1 && recovered.recordedLines.count == 2)
     let missing = replay([fix(0, 0), fix(50, 2000), fix(51, 2003)])
     precondition(distance(missing) == 0 && missing.last?.source == .missing)
+    let sparseFixes = (0...6).map { fix($0 * 20, Double($0 * 60)) }
+    let sparseTrack = replay(sparseFixes)
+    precondition(sparseTrack.count == 4 && abs(distance(sparseTrack) - 360) < 1)
+    precondition(sparseTrack.dropFirst().allSatisfy { $0.source == .straight })
+    precondition(sparseTrack.recordedLines.isEmpty)
+    precondition(replay([fix(0, 0), fix(20, 900), fix(40, 120)]).count == 1)
+    let coldTrack = replay([fix(0, 80, accuracy: 23), fix(1, 3), fix(2, 6)])
+    precondition(coldTrack.count == 2 && abs(distance(coldTrack) - 3) < 0.1)
+    func noSpeed(_ t: Int, _ x: Double) -> RoutePoint {
+        var p = fix(t, x, accuracy: 12)
+        p.speed = nil
+        p.speedAccuracy = nil
+        return p
+    }
+    let wobble = (0...60).map { noSpeed($0, $0 % 2 == 0 ? 0 : 9) }
+    precondition(distance(replay(wobble)) == 0)
+    let weakRun = (0...60).map { noSpeed($0, Double($0 * 3)) }
+    precondition(abs(distance(replay(weakRun)) - 180) < 1)
+    print("PASS: sparse fixes, cold start and weak GPS without speed")
     let resumed = replay([fix(101, 800), fix(102, 803)], resume: true)
     precondition(resumed.first?.source == .resume && abs(distance(resumed) - 3) < 1)
     precondition(DistanceFilter.stepEstimate(steps: 120, sensorMeters: 135, stride: 1.25, seconds: 50) == 150)
